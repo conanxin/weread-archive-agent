@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 
-def write_review(directory: Path, rows: list[dict], candidates: dict | None = None) -> Path:
+def write_review(directory: Path, rows: list[dict], candidates: dict | None = None, *, snippets=None) -> Path:
     groups = defaultdict(list)
     for row in rows:
         groups[row["sha256"]].append(row)
@@ -18,6 +18,8 @@ def write_review(directory: Path, rows: list[dict], candidates: dict | None = No
         if not re.fullmatch(r"images/[0-9]+\.[A-Za-z0-9]+", image):
             continue
         places = "、".join(f'{int(r["ordinal"])}.{int(r["image_index"])}' for r in entries)
+        context = "".join("<p>" + html.escape(snippets[r["id"]]) + "</p>"
+                          for r in entries[:4] if snippets and r["id"] in snippets)
         value = html.escape(first["character"] or "", quote=True)
         choices = "".join(
             f'<button type="button" title="{item["codepoint"]}">{html.escape(item["char"])}</button>'
@@ -27,7 +29,7 @@ def write_review(directory: Path, rows: list[dict], candidates: dict | None = No
                  "conflict": "证据冲突，保留原图"}[first["evidence"]]
         cards.append(f'''<section>
 <img alt="字图" src="{image}"><div><b>{label} · {len(entries)} 处</b>
-<p>条目.图序　{places}</p><small>{key}</small></div>
+<p>条目.图序　{places}</p>{context}<small>{key}</small></div>
 <div>{choices}</div><input aria-label="确认汉字" data-hash="{key}" value="{value}"
  placeholder="待核" {"readonly" if first["evidence"] == "conflict" else ""}></section>''')
     page = directory / "glyph-review.html"

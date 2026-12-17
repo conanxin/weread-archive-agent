@@ -30,7 +30,7 @@ from tools.catalog_snapshot import fetch_catalog, save_catalog
 from tools.checkpoint_queue import init_queue, inspect_queue
 from tools.chapter_worker import run_chapter_worker
 from tools.queue_batches import run_batches
-from tools.inline_glyphs import GlyphIndex, inline_candidate, read_map, render_part
+from tools.inline_glyphs import GlyphIndex, glyph_context, inline_candidate, read_map, render_part
 from tools.book_assembly import assemble_book
 from tools.source_parity_audit import audit_live as audit_source_parity, parse_checks as parse_source_checks
 
@@ -300,13 +300,17 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
 
 class MarkdownWriter(HTMLParser):
     def __init__(self, document: str, names: set[str], image_map: dict[str, str],
-                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None):
+                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None):
         super().__init__(convert_charrefs=True)
         self.parts: list[str | dict] = []
         self.ordinal = ordinal
         self.image_index = 0
         self.glyphs = glyphs
         self.read_image = read_image
+        self.prefix = prefix
+        self.in_paragraph = False
+        self.has_text = False
+        self.leading_icons = []
         self.document = document
         self.names = names
         self.image_map = image_map
@@ -324,6 +328,10 @@ class MarkdownWriter(HTMLParser):
             return
         if not self.in_body or self.skip_depth:
             return
+        if tag == "p":
+            self.in_paragraph = True
+            self.has_text = False
+            self.leading_icons.clear()
         if tag in {"p", "div", "blockquote", "li"}:
             self.parts.append("\n\n" + ("- " if tag == "li" else ""))
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
@@ -341,11 +349,23 @@ class MarkdownWriter(HTMLParser):
                 self.missing_images.append(src)
                 return
             local = self.image_map.setdefault(original, f"images/{len(self.image_map)+1:04d}{Path(original).suffix or '.jpg'}")
-            if self.glyphs is not None and inline_candidate(a):
-                self.parts.append(self.glyphs.record(self.ordinal, self.image_index, a,
-                                                     self.read_image(original), local))
-            else:
-                self.parts.append(f"\n\n![image]({local})\n\n")
+            explicit = inline_candidate(a)
+            header = self.prefix(original) if self.in_paragraph and self.prefix and not explicit else b""
+            if self.glyphs is not None and inline_candidate(a, inside_text=self.in_paragraph, header=header):
+                if explicit or self.has_text:
+                    self._confirm_inline()
+                    self.parts.append(self.glyphs.record(self.ordinal, self.image_index, a,
+                                                         self.read_image(original), local))
+                    self.has_text = True
+                    return
+                # Leading unmarked images need actual text in the same paragraph.
+                self.leading_icons.append((len(self.parts), self.image_index, a, original, local))
+            self.parts.append(f"\n\n![image]({local})\n\n")
+
+    def _confirm_inline(self):
+        for pos, number, attrs, original, local in self.leading_icons:
+            self.parts[pos] = self.glyphs.record(self.ordinal, number, attrs, self.read_image(original), local)
+        self.leading_icons.clear()
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -353,9 +373,15 @@ class MarkdownWriter(HTMLParser):
             self.skip_depth -= 1
         elif tag == "body":
             self.in_body = False
+        elif tag == "p":
+            self.in_paragraph = False
+            self.leading_icons.clear()
 
     def handle_data(self, data):
         if self.in_body and not self.skip_depth:
+            if self.in_paragraph and data.strip():
+                self.has_text = True
+                self._confirm_inline()
             self.parts.append(data)
 
 
@@ -370,6 +396,9 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
         opfdir, manifest, spine, book_title = epub_index(z)
+        def prefix(name):
+            with z.open(name) as fp:
+                return fp.read(24)
         fragments.append(["# " + book_title])
         for ordinal, ident in enumerate(spine, 1):
             entry = manifest.get(ident)
@@ -379,7 +408,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             if document not in names:
                 continue
             writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
-                                    glyphs=glyphs, read_image=z.read)
+                                    glyphs=glyphs, read_image=z.read, prefix=prefix)
             writer.feed(z.read(document).decode("utf-8-sig", errors="replace"))
             fragments.append(writer.parts)
             missing.extend(writer.missing_images)
@@ -387,7 +416,10 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             dest = directory / local
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(z.read(original))
-    summary = glyphs.finish(directory)
+    snippets = {}
+    for parts in fragments:
+        snippets.update(glyph_context(parts))
+    summary = glyphs.finish(directory, snippets=snippets)
     rendered = ("".join(map(render_part, parts)).strip() for parts in fragments)
     text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(rendered)).strip() + "\n"
     output_md.write_text(text, encoding="utf-8")
@@ -593,9 +625,9 @@ def main(argv: list[str] | None = None) -> int:
     book_assemble.add_argument("--latest", action="store_true")
     book_assemble.add_argument("--db", help="章节任务数据库路径")
     book_assemble.add_argument("--reading-edition", action="store_true",
-                               help="只移除经目录核实的相邻重复标题，写到 final/reading")
+                               help="核实重复标题、恢复分级目录和字图替代文字，写到 final/reading")
     book_assemble.add_argument("--glyph-map", type=Path,
-                               help="MD/TXT 字图映射 JSON，默认读取本书目录下的 glyph-map.json")
+                               help="阅读版 EPUB 和 MD/TXT 字图映射 JSON，默认读取本书目录下的 glyph-map.json")
     book_assemble.add_argument("--max-assets", type=int, default=4000)
     book_assemble.add_argument("--format", action="append", choices=["epub","pdf","md","txt"])
     book_assemble.add_argument("--json", action="store_true")
@@ -635,9 +667,23 @@ def main(argv: list[str] | None = None) -> int:
     inspector.add_argument("--json", action="store_true")
     status = sub.add_parser("status", help="无需账号联网即可查看已有本地任务状态")
     status.add_argument("--json", action="store_true")
+    compare = sub.add_parser("pdf-compare", help="离线比较原件和交付 PDF 的文字、书签、链接及逐页渲染")
+    compare.add_argument("original", type=Path)
+    compare.add_argument("delivered", type=Path)
+    compare.add_argument("--dpi", type=int, default=108)
+    compare.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "pdf-compare":
+        from tools.pdf_compare import compare_pdfs
+        try:
+            data = result(**compare_pdfs(args.original, args.delivered, args.dpi))
+        except ImportError:
+            data = result("PDF_COMPARE_ERROR", error_code="PYMUPDF_REQUIRED")
+        except (ValueError, RuntimeError, OSError, TypeError, OverflowError) as exc:
+            code = str(exc) if str(exc) in {"PDF_DPI_OUT_OF_RANGE", "PDF_LOCKED_OR_INVALID"} else type(exc).__name__
+            data = result("PDF_COMPARE_ERROR", error_code=code)
     elif args.command == "login":
         try:
             data = asyncio.run(_login())
@@ -708,19 +754,20 @@ def main(argv: list[str] | None = None) -> int:
             formats = set(args.format or ["epub"])
             formats.add("epub")
             try:
+                default_map = db.with_name("glyph-map.json")
+                mapping = args.glyph_map or (default_map if default_map.is_file() else None)
                 data = result(**assemble_book(
                     db_path=db, catalog_path=db.with_name("catalog.json"),
                     output=target, inspector=inspect_epub, max_total_assets=args.max_assets,
-                    reading_edition=args.reading_edition
+                    reading_edition=args.reading_edition, glyph_map=mapping,
                 ))
                 if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
                     artifacts = {"epub": str(target)}
                     failures = []
                     if "md" in formats or "txt" in formats:
-                        default_map = db.with_name("glyph-map.json")
                         converted = markdown_from_epub(
                             target, target.with_suffix(""), include_text="txt" in formats,
-                            glyph_map=args.glyph_map or (default_map if default_map.is_file() else None),
+                            glyph_map=mapping,
                         )
                         data["glyphs"] = converted["glyphs"]
                         artifacts.update({k:v for k,v in converted.items() if k in formats})
@@ -896,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

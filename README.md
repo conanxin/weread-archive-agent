@@ -30,21 +30,49 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性、紧邻来源标题且三方文字一致的工具 H1。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
 
+### 目录和多份正文
+
+- 阅读版按正文 H1–H6 层级生成 EPUB 导航和 NCX。比如某辑的首篇与辑名共用一个条目，两个标题会分别指向对应位置。保留原有锚点，为缺少 ID 的标题生成不重复的 ID。两棵目录的顺序、层级、标题和目标会交叉核对。
+- 在 `book.report.json` 查看 `toc.entries`、`roots` 和 `depth`。首标题无法匹配目录或目标 ID 有冲突时保留章节入口，检查 `toc.review_ordinals`。同名小节仍可各有入口。目录项数可以多于章节包数。
+- 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
+- `chapters/NNNN.bodies.json` 记录各段文字数、注释字数和图片数，多段时还记录核对摘要。`source_bodies.multi_body` 列出多段条目，`unrecorded` 列出缺少证据的旧缓存。旧章节包可能早已缺页，需要用保留的原始响应或重新取得的来源复核对应条目。单靠重新组装无法还原缺失内容。
+
 ### 字图确认
 
-生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序查找 s-pic 等明确类别及行高量级的 em/rem 图片，可能漏掉未标注的字图，也可能包含装饰符号。
+生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序查找 s-pic 等明确类别、行高量级的 em/rem 图片和有文字段落里的小幅 GIF/PNG。核对页会显示局部上下文，单独存入本地 glyph-context.json。小图可能含装饰符号，需看原图确认。
 
 - 本书目录中的 glyph-map.json 或显式 --glyph-map 提供原图完整 SHA-256 到单个汉字的映射。相同字图复用同一结果。单字 alt 与已确认映射冲突时保留原图并提示复核。
-- 尚未确认时，MD 保留行内图，TXT 写入带序号的待核标记。核对页可以手填或点选候选，下载该书本次映射。新映射先另存并通过 --glyph-map 指定。正文保留原图的 EPUB 和 PDF 不做文字替换。
+- 尚未确认时，MD 保留行内图，TXT 写入带序号的待核标记。核对页可以手填或点选候选，下载该书本次映射。新映射先另存并通过 --glyph-map 指定。阅读版 EPUB 保留原图，仅按已确认的哈希映射补空 alt。校验器同时检查原图字节和补入的字符，使用外部映射时也要给 cached_source_parity 指定同一份 --glyph-map。
 - 需要候选字时，可在本地安装 Pillow、fonttools、numpy 并指定已有字体。下例按实际安装情况增减 --font。程序按字形相似度返回最多三个候选，分数不代表识别概率。候选不会自动写入正文或映射。
 
 ~~~powershell
+# 只用本书已确认的字图比对，或用 --reference 增加另一本书已核定的 glyphs.json
+python -m tools.glyph_candidates --report "$edition/book/glyphs.json" --with-review
+# 也可以额外搜索本机字体
 python -m tools.glyph_candidates --report "$edition/book/glyphs.json" --font C:/Windows/Fonts/simsun.ttc --font C:/Windows/Fonts/simsunb.ttf --font C:/Windows/Fonts/SimsunExtG.ttf --with-review
 # 打开更新后的 glyph-review.html，核对后下载 JSON，再指定实际保存位置
 python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format md --format txt --glyph-map "$HOME/Downloads/glyph-map.reviewed.json" --json
 ~~~
 
 检查报告中的 glyphs.pending 和 glyphs.review_required，并在阅读器中复核字形。所有书目、映射、原图与核对结果留在本地。
+
+### 比较原件与交付 PDF
+
+~~~powershell
+python -m pip install "PyMuPDF>=1.24,<2"
+python wereadlab.py pdf-compare "$edition/book.pdf" "./delivered.pdf" --dpi 108 --json
+~~~
+
+同一进程比较 SHA-256、页数、书签层级与目标、逐页文字、页面尺寸与裁切、旋转、链接区域和目标，以及逐页 RGB 渲染摘要。默认 108 dpi，可选 36–300。仅输出摘要与差异页码，页码从 1 开始。
+
+| 状态 | 含义 | 退出码 |
+| --- | --- | --- |
+| PDF_IDENTICAL | 文件字节相同，各项一致 | 0 |
+| PDF_READING_EQUIVALENT | 文件哈希不同，在所列引擎及分辨率下各项一致 | 0 |
+| PDF_DIFFERENT | 查看 changed_pages、unpaired_pages 和 bookmarks_equal | 2 |
+| PDF_COMPARE_ERROR | 检查依赖、路径、文件有效性、密码或分辨率 | 2 |
+
+重新排版可能改变页数与目标位置。此命令适用于同一版式的原件和交付件，不能代替书籍来源核对。
 
 ## 为什么采用这个结构
 

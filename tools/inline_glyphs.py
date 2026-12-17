@@ -34,13 +34,18 @@ def read_map(path: Path | None) -> dict:
     return mapping
 
 
-def inline_candidate(attrs: dict) -> bool:
+def inline_candidate(attrs: dict, *, inside_text=False, header=b"") -> bool:
     classes = set((attrs.get("class") or "").lower().split())
+    if (classes.intersection({"qqreader-footnote", "footnote", "icon", "emoji", "decoration"})
+            or (attrs.get("src") or "").lower().split("?")[0].split("/")[-1] == "note.png"):
+        return False
     if classes.intersection({"s-pic", "gaiji", "inline-glyph", "rare-char"}):
         return True
     # Tiny explicit line-relative sizes can identify unclassed inline images.
     # A short alt alone is not sufficient (e.g. a full-page illustration).
     style = (attrs.get("style") or "").lower()
+    if inside_text and len((attrs.get("alt") or "").strip()) <= 1 and small_raster(header):
+        return True
     return bool(re.search(r"(?:^|;)\s*(?:width|height)\s*:\s*"
                           r"(?:0?\.\d+|1(?:\.\d+)?|2(?:\.0+)?)r?em\s*(?:;|$)", style))
 
@@ -62,7 +67,7 @@ class GlyphIndex:
         self.rows.append(row)
         return row
 
-    def finish(self, directory: Path) -> dict:
+    def finish(self, directory: Path, *, snippets=None) -> dict:
         unresolved = {}
         pending = 0
         for row in self.rows:
@@ -82,12 +87,16 @@ class GlyphIndex:
         summary = {"total": len(self.rows), "unique": len(self.labels),
                    "resolved": len(self.rows) - pending, "pending": pending,
                    "review_required": bool(pending)}
+        summary["distinct_characters"] = len({r["character"] for r in self.rows if r["character"]})
+        summary["conflicts"] = sum(r["evidence"] == "conflict" for r in self.rows)
         report = directory / "glyphs.json"
         template = directory / "glyph-map.template.json"
         report.write_text(json.dumps({**summary, "occurrences": self.rows},
                                      ensure_ascii=False, indent=2), encoding="utf-8")
         template.write_text(json.dumps(unresolved, indent=2), encoding="utf-8")
-        review = write_review(directory, self.rows)
+        (directory / "glyph-context.json").write_text(json.dumps(snippets or {}, ensure_ascii=False),
+                                                     encoding="utf-8")
+        review = write_review(directory, self.rows, snippets=snippets)
         return {**summary, "report": str(report), "template": str(template), "review": str(review)}
 
 
@@ -95,3 +104,86 @@ def render_part(part: str | dict) -> str:
     if isinstance(part, str):
         return part
     return part["character"] or f'![待核字图 {part["id"]:04d}]({part["image"]})'
+
+
+def small_raster(header: bytes) -> bool:
+    """Sniff only a fixed-size prefix; an image's filename may have the wrong suffix."""
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        width = int.from_bytes(header[6:8], "little")
+        height = int.from_bytes(header[8:10], "little")
+    elif header.startswith(b"\x89PNG\r\n\x1a\n") and header[12:16] == b"IHDR":
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+    else:
+        return False
+    return 12 <= min(width, height) and max(width, height) <= 120 and .52 <= width/height <= 1.6
+
+
+def glyph_context(parts, radius=12):
+    """Short local-only snippets; never include them in the JSON status."""
+    snippets = {}
+    def adjacent(i, step):
+        result = ""
+        i += step
+        while 0 <= i < len(parts) and len(result) < radius:
+            s = parts[i] if isinstance(parts[i], str) else "□"
+            if step == 1:
+                result += s.split("\n")[0][:radius]
+            else:
+                result = s.split("\n")[-1][-radius:] + result
+            if "\n" in s:
+                break
+            i += step
+        return result[:radius] if step == 1 else result[-radius:]
+    for i, part in enumerate(parts):
+        if isinstance(part, dict):
+            snippets[part["id"]] = adjacent(i, -1) + "【□】" + adjacent(i, 1)
+    return snippets
+
+
+def label_images(chapters, assets, mapping):
+    """Fill only empty alt attributes for explicitly verified, non-conflicting hashes."""
+    import html
+    import posixpath
+    import zipfile
+    from tools.repair_epub_images import IMAGE_TAG, IMAGE_ALT, IMAGE_SOURCE
+
+    if not mapping:
+        return 0
+    files = {new: (path, old) for old, new, path, mime in assets if mime.startswith("image/")}
+    hashes, edits, conflicts = {}, [], set()
+    for i, (_, text, _) in enumerate(chapters):
+        for match in IMAGE_TAG.finditer(text):
+            tag = match.group()
+            link = IMAGE_SOURCE.search(tag)
+            if not link or not tag.lower().startswith("<img"):
+                continue
+            dest = posixpath.normpath(posixpath.join("OEBPS/text", html.unescape(link[2])))
+            if dest not in files:
+                continue
+            if dest not in hashes:
+                path, old = files[dest]
+                with zipfile.ZipFile(path) as z:
+                    hashes[dest] = hashlib.sha256(z.read(old)).hexdigest()
+            key = hashes[dest]
+            char = mapping.get(key)
+            if not char:
+                continue
+            alt = IMAGE_ALT.search(tag)
+            label = html.unescape(alt[2]).strip() if alt else ""
+            if label:
+                if is_han(label) and label != char:
+                    conflicts.add(key)
+                continue
+            if alt:
+                tag = tag[:alt.start(2)] + char + tag[alt.end(2):]
+            else:
+                tag = tag[:4] + f' alt="{char}"' + tag[4:]
+            edits.append((i, key, match.start(), match.end(), tag))
+    applied = 0
+    for i, key, start, end, tag in reversed(edits):
+        if key not in conflicts:
+            ordinal, text, css = chapters[i]
+            chapters[i] = ordinal, text[:start] + tag + text[end:], css
+            applied += 1
+    return applied

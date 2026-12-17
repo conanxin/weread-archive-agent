@@ -1,6 +1,6 @@
 """Offline comparison: frozen source chapter EPUBs -> assembled EPUB.
 
-Reads only catalog.json, the verified SQLite queue and local EPUBs. No network,
+Reads the catalog, queue, local EPUBs and optional reviewed glyph map. No network,
 browser session, credentials or book-specific IDs. This proves cached content
 parity, NOT live-reader typography, publisher-master parity or human acceptance.
 """
@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
+from tools.inline_glyphs import read_map
 from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy
 
 PASS = "P3H_CACHED_SOURCE_PARITY_PASS"
@@ -105,7 +106,8 @@ def read_body(markup: str) -> BodyReader:
 
 
 def verify_cached_source(
-    book_dir: Path, compiled_epub: Path, *, inspector=None, heading_policy: str = "v3"
+    book_dir: Path, compiled_epub: Path, *, inspector=None, heading_policy: str = "v3",
+    glyph_map: Path | None = None,
 ) -> dict:
     """Fail closed, return aggregate evidence and issue codes, no original prose."""
     if heading_policy not in POLICY_ORDER and heading_policy != "reading":
@@ -115,6 +117,11 @@ def verify_cached_source(
         inspector = inspect_epub
     book_dir = Path(book_dir)
     compiled_epub = Path(compiled_epub)
+    labels = {}
+    if heading_policy == "reading":
+        default = book_dir / "glyph-map.json"
+        labels = read_map(glyph_map or (default if default.is_file() else None))
+    verified_glyph_alts = 0
     chapters, _catalog = _read_validated_sources(
         book_dir / "chapters.sqlite", book_dir / "catalog.json", inspector
     )
@@ -185,14 +192,19 @@ def verify_cached_source(
                     flag("IMAGE_REFERENCE_COUNT_MISMATCH", ordinal)
                 for ref_a, ref_b in zip(first.images, second.images):
                     used_refs += 1
-                    if ref_a["alt"] != ref_b["alt"]:
-                        flag("IMAGE_ALT_MISMATCH", ordinal)
                     origin = local_member(src_name, ref_a["src"])
                     target = local_member(chapter_name, ref_b["src"])
                     if not origin or not target or origin not in source.namelist() or target not in names:
                         flag("IMAGE_REFERENCE_UNRESOLVED", ordinal)
-                    elif digest(source.read(origin)) != digest(book.read(target)):
+                        continue
+                    key = digest(source.read(origin))
+                    if key != digest(book.read(target)):
                         flag("IMAGE_CONTENT_MISMATCH", ordinal)
+                    elif ref_a["alt"] != ref_b["alt"]:
+                        if not ref_a["alt"].strip() and labels.get(key) == ref_b["alt"]:
+                            verified_glyph_alts += 1
+                        else:
+                            flag("IMAGE_ALT_MISMATCH", ordinal)
                 hashes, missing = all_manifest_images(source)
                 source_hashes.extend(hashes)
                 if missing:
@@ -209,6 +221,7 @@ def verify_cached_source(
         "normalized_body_characters_matched": body_count,
         "source_proven_generated_h1_removed": deduped,
         "image_reference_pairs_checked": used_refs,
+        "verified_glyph_alts": verified_glyph_alts,
         "source_manifest_image_entries": len(source_hashes),
         "compiled_manifest_image_entries": len(compiled_hashes),
         "unique_source_image_hashes": len(set(source_hashes)),
@@ -233,11 +246,12 @@ def main() -> int:
                               "(safe inline citations), v11 sectitle-c H2, "
                               "v12 copyRightTitle H2, v13 firstTitle-1 H1 "
                               "inside bgColor-3 wrapper"))
+    parser.add_argument("--glyph-map", type=Path, help="Reviewed hash map used for the reading edition")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
         receipt = verify_cached_source(args.book_dir, args.compiled,
-                                       heading_policy=args.heading_policy)
+                                       heading_policy=args.heading_policy, glyph_map=args.glyph_map)
     except (OSError, ValueError, KeyError, IndexError) as exc:
         receipt = {
             "status": INCOMPLETE,

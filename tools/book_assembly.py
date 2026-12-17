@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from tools.chapter_worker import file_sha256, GOOD_EPUB
+from tools.reading_toc import ReadingTOC
+from tools.inline_glyphs import label_images, read_map
 
 IMAGE_TAG = re.compile(r"<(?:img|image)\b[^>]*>", re.I | re.S)
 STYLE_LINK = re.compile(r"<link\b[^>]*>", re.I | re.S)
@@ -221,16 +223,26 @@ def _extract_chapter(item: dict, warnings: list[dict]) -> tuple[str, str, list[t
         return xhtml, css_text, assets
 
 
-def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,str]]) -> tuple[str,str,str]:
+def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,str]],
+                 toc: ReadingTOC | None = None) -> tuple[str,str,str]:
     title = _xml(cat["book"]["title"])
     author = _xml(cat["book"].get("author", ""))
     private_id = uuid.uuid5(
         uuid.NAMESPACE_URL, "weread-personal:" + str(cat["book"]["formal_book_id"])
     )
-    nav_rows = "\n".join(
-        f'<li><a href="text/chapter_{row["ordinal"]:04d}.xhtml">{_xml(row["chapter_title"])}</a></li>'
-        for row in items
-    )
+    if toc:
+        nav_rows, points = toc.markup()
+    else:
+        nav_rows = "\n".join(
+            f'<li><a href="text/chapter_{row["ordinal"]:04d}.xhtml">{_xml(row["chapter_title"])}</a></li>'
+            for row in items
+        )
+        points = "\n".join(
+            f'<navPoint id="pt-{row["ordinal"]}" playOrder="{row["ordinal"]}">'
+            f'<navLabel><text>{_xml(row["chapter_title"])}</text></navLabel>'
+            f'<content src="text/chapter_{row["ordinal"]:04d}.xhtml"/></navPoint>'
+            for row in items
+        )
     nav = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml" '
@@ -239,16 +251,11 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
         '<nav epub:type="toc" id="toc"><h1>目录</h1><ol>'
         + nav_rows + '</ol></nav></body></html>'
     )
-    points = "\n".join(
-        f'<navPoint id="pt-{row["ordinal"]}" playOrder="{row["ordinal"]}">'
-        f'<navLabel><text>{_xml(row["chapter_title"])}</text></navLabel>'
-        f'<content src="text/chapter_{row["ordinal"]:04d}.xhtml"/></navPoint>'
-        for row in items
-    )
     ncx = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
-        f'<head><meta name="dtb:uid" content="urn:uuid:{private_id}"/></head>'
+        f'<head><meta name="dtb:uid" content="urn:uuid:{private_id}"/>'
+        f'<meta name="dtb:depth" content="{toc.depth if toc else 1}"/></head>'
         f'<docTitle><text>{title}</text></docTitle><navMap>{points}</navMap></ncx>'
     )
     manifest_rows = [
@@ -286,6 +293,7 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
 def assemble_book(
     *, db_path: Path, catalog_path: Path, output: Path,
     inspector, max_total_assets: int = 4000, reading_edition: bool = False,
+    glyph_map: Path | None = None,
 ) -> dict:
     import sqlite3
     if max_total_assets < 1:
@@ -316,9 +324,21 @@ def assemble_book(
     if reading_edition:
         from tools.heading_rules import reading_heading
         report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
+    toc = ReadingTOC() if reading_edition else None
+    coverage = {"unrecorded": [], "multi_body": []}
+    report["source_bodies"] = coverage
     chapter_data = []
     media: list[tuple[str,str,Path,str]] = []
     for item in items:
+        ordinal = item["ordinal"]
+        receipt = item["file"].with_name(f"{ordinal:04d}.bodies.json")
+        record = json.loads(receipt.read_bytes()) if receipt.is_file() else {}
+        if not record.get("bodies"):
+            coverage["unrecorded"].append(ordinal)
+        elif len(record["bodies"]) > 1:
+            from tools.chapter_bodies import verify_written
+            verify_written(item["file"], record, raw=False)
+            coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
         if reading_edition:
             text, reason = reading_heading(text, catalog_title=item["chapter_title"])
@@ -326,11 +346,17 @@ def assemble_book(
                 report["headings"][reason].append(item["ordinal"])
             else:
                 report["headings"]["kept"].append({"ordinal": item["ordinal"], "reason": reason})
+            text = toc.add(item["ordinal"], text, item["chapter_title"])
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
     if len(media) > max_total_assets:
         raise ValueError("ASSET_LIMIT_EXCEEDED")
-    package, nav, ncx = _epub_markup(cat, items, media)
+    if toc:
+        report["toc"] = toc.summary()
+        report["glyph_alt_added"] = label_images(chapter_data, media, read_map(glyph_map))
+    package, nav, ncx = _epub_markup(cat, items, media, toc)
+    if toc:
+        toc.check(nav, ncx)
     container = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
@@ -363,6 +389,6 @@ def assemble_book(
         images_packed=len(media),
         css_warning_count=len(report["css_unavailable"]),
         validation=verification,
-        note="22等全部被选章节与队列一一对应且结构通过；未完成与原网页逐字/逐图视觉比对。",
+        note="全部被选章节与队列一一对应且结构通过；未完成与原网页逐字/逐图视觉比对。",
     )
     return report

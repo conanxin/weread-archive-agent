@@ -1,6 +1,7 @@
 """P3-H synthetic EPUB parity regressions; never uses real books/accounts."""
 from contextlib import closing
 import hashlib
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -15,7 +16,7 @@ from tools.cached_source_parity import PASS, INCOMPLETE, verify_cached_source
 
 
 class CachedSourceParityTests(unittest.TestCase):
-    def build_case(self, *, with_images=True, wrapped_title=False, second_title=False, city_title=False, dash_title=False, no_id_title=False):
+    def build_case(self, *, with_images=True, blank_alt=False, wrapped_title=False, second_title=False, city_title=False, dash_title=False, no_id_title=False):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -41,6 +42,8 @@ class CachedSourceParityTests(unittest.TestCase):
                     files["OEBPS/images/pic.png"] = (
                         b"\x89PNG\r\n\x1a\n" + bytes([ordinal]) * 90
                     )
+                if blank_alt and ordinal == 1:
+                    xhtml = xhtml.replace('alt="图注1"', 'alt=""')
                 if wrapped_title and ordinal == 1:
                     xhtml = xhtml.replace(
                         "<h1>合成章节</h1>",
@@ -92,6 +95,31 @@ class CachedSourceParityTests(unittest.TestCase):
                 lambda raw: raw.replace(b"<h1>\xe7\xac\xac\xe4\xb8\x80\xe7\xab\xa0</h1>", b"", 1)
             })
         return book, compiled
+
+    def test_only_reviewed_empty_alt_gains_a_character(self):
+        book, compiled = self.build_case(blank_alt=True)
+        with ZipFile(book / "chapters/0001.epub") as source:
+            key = hashlib.sha256(source.read("OEBPS/images/pic.png")).hexdigest()
+        mapping = book / "glyph-map.json"
+        mapping.write_text(json.dumps({key: "龘"}))
+        out = book / "final/reading/book.epub"
+        data = assemble_book(db_path=book / "chapters.sqlite", catalog_path=book / "catalog.json",
+                             output=out, inspector=app.inspect_epub, reading_edition=True, glyph_map=mapping)
+        self.assertEqual(data["glyph_alt_added"], 1)
+        good = verify_cached_source(book, out, heading_policy="reading")
+        self.assertEqual(good["status"], PASS)
+        self.assertEqual(good["verified_glyph_alts"], 1)
+        self.assertIn("IMAGE_ALT_MISMATCH", verify_cached_source(book, out)["issue_codes"])
+        mapping.rename(book / "manual.json")
+        check = lambda **kw: verify_cached_source(book, out, heading_policy="reading", **kw)
+        self.assertIn("IMAGE_ALT_MISMATCH", check()["issue_codes"])
+        self.assertEqual(check(glyph_map=book / "manual.json")["status"], PASS)
+        mapping.write_text(json.dumps({key: "乙"}))
+        self.assertIn("IMAGE_ALT_MISMATCH", check()["issue_codes"])
+        mapping.write_text(json.dumps({key: "龘"}))
+        self.rewrite_epub(out, {"OEBPS/text/chapter_0001.xhtml":
+                                lambda raw: raw.replace("龘".encode(), "错".encode())})
+        self.assertIn("IMAGE_ALT_MISMATCH", check()["issue_codes"])
 
     @staticmethod
     def rewrite_epub(path, transforms=None, *, drop=None):

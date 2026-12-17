@@ -25,13 +25,18 @@ import unicodedata
 import zipfile
 
 from tools.catalog_snapshot import load_provider
+from tools.chapter_bodies import BodyScan, metrics
 from tools.chapter_worker import file_sha256
 from tools.checkpoint_queue import inspect_queue
 
 _BODY = re.compile(r"<body\b[^>]*>", re.I)
 _FIRST_H1 = re.compile(r"\s*<h1\b[^>]*>.*?</h1>", re.I | re.S)
 _NONSPACE = re.compile(r"\s+", re.UNICODE)
-_NOTE_WRAPPER = re.compile(r"〔注：(.*?)〕", re.S)
+# Only unwrap generated markers. Internal brackets and ordinary prose are significant.
+_NOTE_WRAPPER = re.compile(
+    r"""(<span\b[^>]*\bclass=["']weread-note-marker["'][^>]*>)〔注：([^<]*)〕(</span\s*>)""",
+    re.I | re.S,
+)
 
 
 class BodyText(HTMLParser):
@@ -75,13 +80,10 @@ def normalized_body(xhtml: str, *, exported: bool = False) -> str:
             first = _FIRST_H1.match(suffix)
             if first:
                 xhtml = xhtml[:body.end()] + suffix[first.end():]
+        xhtml = _NOTE_WRAPPER.sub(r"\1\2\3", xhtml)
     collector = BodyText(include_note_alt=not exported)
     collector.feed(xhtml)
     s = unicodedata.normalize("NFC", "".join(collector.parts))
-    if exported:
-        # Visible substitution in exported EPUB is "〔注：alt〕"; compare the alt
-        # text itself, not that presentation wrapper.
-        s = _NOTE_WRAPPER.sub(lambda m: m.group(1), s)
     return _NONSPACE.sub("", s)
 
 
@@ -102,6 +104,7 @@ def compare_xhtml(source_xhtml: str, saved_xhtml: str) -> dict:
     return {
         "status": "SOURCE_TEXT_EXACT_AFTER_DEFINED_NORMALIZATION" if match
                   else "SOURCE_TEXT_DIFFERENCE_REVIEW_REQUIRED",
+        "source_bodies": metrics(BodyScan(source_xhtml).parts),
         "source_characters": len(src),
         "artifact_characters": len(dest),
         "exact": match,

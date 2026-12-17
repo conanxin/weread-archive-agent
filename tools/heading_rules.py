@@ -539,7 +539,7 @@ def reading_heading(xhtml: str, *, catalog_title: str) -> tuple[str, str]:
         projected, count = _NOTE_MARKER.subn("", pair.group("original"))
         # A loose H1 rule must not discard the only readable title on a plate.
         nested = _nested_tag_names(projected)
-        if any(tag.lower() not in INLINE_HEADING_TAGS for tag in nested):
+        if any(tag.lower() not in INLINE_HEADING_TAGS | {"br"} for tag in nested):
             return xhtml, "non_text_heading"
         if count:
             comparison = xhtml[:a] + projected + xhtml[b:]

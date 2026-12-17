@@ -9,11 +9,10 @@ from tools.inline_glyphs import is_han
 from tools.glyph_review import write_review
 
 
-def suggest(images: dict[str, bytes], fonts: list[Path]) -> dict:
+def suggest(images: dict[str, bytes], fonts: list[Path], references=()) -> dict:
     if not images:
         return {}
     import numpy as np
-    from fontTools.ttLib import TTFont
     from PIL import Image, ImageFilter, ImageFont, ImageOps
 
     def vector(ink):
@@ -25,15 +24,14 @@ def suggest(images: dict[str, bytes], fonts: list[Path]) -> dict:
         v = np.asarray(tile, dtype=np.float32).ravel()
         return v / max(float(np.linalg.norm(v)), 1.0)
 
-    targets = {}
-    for key, raw in images.items():
+    def from_image(raw):
         with Image.open(io.BytesIO(raw)) as im:
             rgba = im.convert("RGBA")
             white = Image.new("RGB", im.size, "white")
             white.paste(rgba, mask=rgba.getchannel("A"))
-            v = vector(ImageOps.invert(white.convert("L")))
-            if v is not None:
-                targets[key] = v
+            return vector(ImageOps.invert(white.convert("L")))
+
+    targets = {key: vec for key, raw in images.items() if (vec := from_image(raw)) is not None}
     if not targets:
         return {}
     matrix = np.stack(list(targets.values()))
@@ -68,7 +66,17 @@ def suggest(images: dict[str, bytes], fonts: list[Path]) -> dict:
                 scores.append(np.sum(moved * fixed, axis=2))
         return np.max(scores, axis=0).mean(axis=1)
 
+    # Search verified images, including differently padded versions, alongside fonts.
+    # They remain proposals even when a different file has identical visible ink.
+    recognized = {}
+    for char, raw in references:
+        vec = from_image(raw)
+        if vec is not None and is_han(char):
+            recognized[id(vec)] = vec
+            compare([char], [vec])
+
     for path in fonts:
+        from fontTools.ttLib import TTFont
         with TTFont(str(path), fontNumber=0, lazy=True) as font:
             points = sorted(font.getBestCmap() or {})
         face = ImageFont.truetype(str(path), 52, layout_engine=ImageFont.Layout.BASIC)
@@ -100,7 +108,8 @@ def suggest(images: dict[str, bytes], fonts: list[Path]) -> dict:
         top = {}
         for i in np.argsort(-scores):
             char = pool[i][1]
-            top.setdefault(char, {"char": char, "codepoint": f"U+{ord(char):04X}",
+            top.setdefault(char, {"source": "reference" if id(pool[i][2]) in recognized else "font",
+                                  "char": char, "codepoint": f"U+{ord(char):04X}",
                                   "similarity": round(float(scores[i]), 5)})
             if len(top) == 3:
                 break
@@ -108,36 +117,51 @@ def suggest(images: dict[str, bytes], fonts: list[Path]) -> dict:
     return results
 
 
-def review(report_path: Path, fonts: list[Path]) -> dict:
+def _read_images(report_path):
     root = report_path.resolve().parent
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    images = {}
+    seen = set()
     for row in report["occurrences"]:
         key = row["sha256"]
-        if row["character"] or key in images:
+        if key in seen:
             continue
+        seen.add(key)
         path = (root / row["image"]).resolve()
         if not path.is_relative_to(root):
             raise ValueError("INVALID_GLYPH_PATH")
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != key:
             raise ValueError("GLYPH_HASH_MISMATCH")
-        images[key] = raw
+        yield row, raw
+
+
+def review(report_path: Path, fonts: list[Path], references=()) -> dict:
+    images, examples = {}, []
+    for path in [report_path, *references]:
+        for row, raw in _read_images(path):
+            if row.get("evidence") == "map" and is_han(row["character"]):
+                examples.append((row["character"], raw))
+            elif path == report_path and not row["character"]:
+                images[row["sha256"]] = raw
     return {"status": "CANDIDATES_ONLY", "unique_unresolved": len(images),
-            "candidates": suggest(images, fonts)}
+            "reference_images": len(examples), "candidates": suggest(images, fonts, examples)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--font", type=Path, action="append", required=True)
+    parser.add_argument("--font", type=Path, action="append", default=[])
+    parser.add_argument("--reference", type=Path, action="append", default=[],
+                        help="Locally reviewed glyphs.json to use for suggestions")
     parser.add_argument("--with-review", action="store_true",
                         help="Refresh the adjacent glyph-review.html with suggested characters")
     args = parser.parse_args()
-    result = review(args.report, args.font)
+    result = review(args.report, args.font, args.reference)
     if args.with_review:
         rows = json.loads(args.report.read_text(encoding="utf-8"))["occurrences"]
-        result["review"] = str(write_review(args.report.parent, rows, result["candidates"]))
+        file = args.report.with_name("glyph-context.json")
+        snippets = {int(k): v for k, v in json.loads(file.read_bytes()).items()} if file.exists() else {}
+        result["review"] = str(write_review(args.report.parent, rows, result["candidates"], snippets=snippets))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

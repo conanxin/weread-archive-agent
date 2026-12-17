@@ -20,6 +20,7 @@ import sys
 from typing import Any, Callable
 
 from tools.catalog_snapshot import load_provider
+from tools.chapter_bodies import evidence, merge_bodies, verify_written
 from tools.checkpoint_queue import queue_report
 
 GOOD_EPUB = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED"
@@ -133,6 +134,7 @@ def _error_code(exc: Exception) -> str:
     """Stable non-sensitive categories. Never output exception text or URLs."""
     message = str(exc).lower()
     for code in (
+        "BODY_STRUCTURE_INVALID", "BODY_DUPLICATE_ID", "BODY_IMAGE_MISMATCH", "BODY_TEXT_MISMATCH",
         "IMAGE_ASSETS_INCOMPLETE", "CONTENT_SUSPICIOUS", "TXT_FALLBACK_INCOMPLETE", "STRUCTURE_INCOMPLETE",
         "CATALOG_CHANGED_RECONCILIATION_REQUIRED", "UPSTREAM_CATALOG_CHANGED",
         "FORMAL_BOOK_ID_MISMATCH", "UPSTREAM_SHA_MISMATCH", "WORKER_BUSY",
@@ -238,6 +240,7 @@ def _resume_or_capture(
     ordinal = int(row["ordinal"])
     provider_words = int(row["provider_words"])
     raw, image_partial, final = _chapter_paths(directory, ordinal)
+    receipt = raw.with_name(f"{ordinal:04d}.bodies.json")
     if final.is_file():
         ok, checked, code = _valid_chapter(
             final, inspector=inspector, provider_words=provider_words
@@ -258,17 +261,26 @@ def _resume_or_capture(
             client, book_id=book_id, chapter=chapter,
             sleep_seconds=sleep, content_format=["auto"],
         )
+        merged, stats = merge_bodies(xhtml)
+        proof = evidence(xhtml) if len(stats) > 1 else None
         # Persist raw chapter atomically. Interrupted raw writes are not adopted.
         staged = raw.with_name(raw.name + ".writing")
         provider.write_epub(
-            staged, title=title, author="", chapters=[(title, xhtml, assets)],
+            staged, title=title, author="", chapters=[(title, merged, assets)],
             css=css,
         )
         checked = inspector(staged, expected=1)
         if not checked.get("zip_crc_ok") or checked.get("spine_chapters") != 1:
             raise ValueError("STRUCTURE_INCOMPLETE")
+        if proof:
+            verify_written(staged, proof, raw=True)
+        tmp = receipt.with_suffix(".tmp")
+        tmp.write_text(json.dumps(proof or {"bodies": stats}), encoding="utf-8")
+        os.replace(tmp, receipt)
         os.replace(staged, raw)
 
+    record = json.loads(receipt.read_bytes()) if receipt.exists() else {}
+    multi = len(record.get("bodies", [])) > 1
     checked = inspector(raw, expected=1)
     source = raw
     if checked["status"] != GOOD_EPUB and (
@@ -289,7 +301,7 @@ def _resume_or_capture(
         source, inspector=inspector, provider_words=provider_words
     )
     content_source = "epub"
-    if not ok and code == "CONTENT_SUSPICIOUS":
+    if not ok and code == "CONTENT_SUSPICIOUS" and not multi:
         source = _txt_fallback_epub(
             raw=raw, ordinal=ordinal, chapter=chapter, provider=provider,
             client=client, book_id=book_id, sleep=sleep,
@@ -303,6 +315,9 @@ def _resume_or_capture(
         if checked.get("broken_images") or checked.get("remote_images"):
             raise ValueError("IMAGE_ASSETS_INCOMPLETE")
         raise ValueError(code or "STRUCTURE_INCOMPLETE")
+
+    if multi:
+        verify_written(source, record, raw=False)
 
     # Original .partial.epub is retained as the text-fetch checkpoint.
     staged_final = final.with_name(final.name + ".writing")
