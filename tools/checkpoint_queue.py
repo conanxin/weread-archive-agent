@@ -71,6 +71,7 @@ def queue_report(conn: sqlite3.Connection, *, db_path: Path) -> dict:
         "status": "QUEUE_READY" if total else "QUEUE_EMPTY",
         "database": str(db_path),
         "total_chapters": total,
+        "queue_complete": total > 0 and state_counts.get("COMPLETE", 0) == total,
         "pending": state_counts.get("PENDING", 0),
         "running": state_counts.get("RUNNING", 0),
         "failed": state_counts.get("FAILED", 0),

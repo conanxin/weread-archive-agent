@@ -130,6 +130,8 @@ def _read_validated_sources(db_path: Path, catalog_path: Path, inspector) -> tup
         if (ordinal != i + 1 or str(uid) != str(row["chapter_uid"])
                 or int(row["order"]) != int(cat["chapters"].index(row)) + 1):
             raise ValueError("CHAPTER_ORDER_MISMATCH")
+        if title != str(row["title"]):
+            raise ValueError("CHAPTER_TITLE_MISMATCH")
         if state != "COMPLETE":
             raise ValueError("CHAPTERS_NOT_ALL_COMPLETE")
         if not artifact or not sha:
@@ -283,7 +285,7 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
 
 def assemble_book(
     *, db_path: Path, catalog_path: Path, output: Path,
-    inspector, max_total_assets: int = 4000,
+    inspector, max_total_assets: int = 4000, reading_edition: bool = False,
 ) -> dict:
     import sqlite3
     if max_total_assets < 1:
@@ -311,10 +313,19 @@ def assemble_book(
         "css_unavailable": [],
         "total_chapter_text_chars": sum(i["text_characters"] for i in items),
     }
+    if reading_edition:
+        from tools.heading_rules import reading_heading
+        report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
     chapter_data = []
     media: list[tuple[str,str,Path,str]] = []
     for item in items:
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
+        if reading_edition:
+            text, reason = reading_heading(text, catalog_title=item["chapter_title"])
+            if reason in ("exact", "annotated"):
+                report["headings"][reason].append(item["ordinal"])
+            else:
+                report["headings"]["kept"].append({"ordinal": item["ordinal"], "reason": reason})
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
     if len(media) > max_total_assets:

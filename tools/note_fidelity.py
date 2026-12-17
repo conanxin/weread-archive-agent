@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
-from tools.heading_fidelity import dedupe_one_chapter
+from tools.heading_rules import POLICY_CHOICES, dedupe_with_policy
 
 PASS = "P3J_NOTE_TEXT_ANCHOR_PASS"
 INCOMPLETE = "P3J_NOTE_TEXT_ANCHOR_INCOMPLETE"
@@ -132,7 +132,7 @@ def _spine_xhtml(z: ZipFile) -> str:
 def check_notes(book_dir: Path, compiled_epub: Path, *,
                 heading_policy: str = "v3", pdf: Path | None = None,
                 inspector=None) -> dict:
-    if heading_policy not in {"v3", "v4", "v5", "v6", "v7"}:
+    if heading_policy not in POLICY_CHOICES + ("reading",):
         raise ValueError("UNKNOWN_HEADING_POLICY")
     if inspector is None:
         from wereadlab import inspect_epub
@@ -180,12 +180,8 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
                     flag("SELECTED_SOURCE_CRC_INVALID", n)
                     continue
                 source = _spine_xhtml(selected)
-            source, _ = dedupe_one_chapter(
-                source, catalog_title=row["chapter_title"],
-                include_source_h2=(heading_policy in {"v4", "v5", "v6", "v7"}),
-                include_city_h2=(heading_policy in {"v5", "v6", "v7"}),
-                include_dash_one_h2=(heading_policy in {"v6", "v7"}),
-                include_no_id_h2=(heading_policy == "v7"),
+            source, _ = dedupe_with_policy(
+                source, catalog_title=row["chapter_title"], policy=heading_policy,
             )
             raw_body, src, dst = NoteBody(), NoteBody(), NoteBody()
             raw_body.feed(raw_markup)
@@ -260,7 +256,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Offline repaired annotation text/anchor audit")
     parser.add_argument("--book-dir", type=Path, required=True)
     parser.add_argument("--compiled", type=Path, required=True)
-    parser.add_argument("--heading-policy", choices=["v3", "v4", "v5", "v6", "v7"], default="v3")
+    parser.add_argument("--heading-policy", choices=POLICY_CHOICES + ("reading",), default="v3")
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

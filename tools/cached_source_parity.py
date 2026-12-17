@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
-from tools.heading_fidelity import dedupe_one_chapter
+from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy
 
 PASS = "P3H_CACHED_SOURCE_PARITY_PASS"
 INCOMPLETE = "P3H_CACHED_SOURCE_PARITY_INCOMPLETE"
@@ -108,7 +108,7 @@ def verify_cached_source(
     book_dir: Path, compiled_epub: Path, *, inspector=None, heading_policy: str = "v3"
 ) -> dict:
     """Fail closed, return aggregate evidence and issue codes, no original prose."""
-    if heading_policy not in {"v3", "v4", "v5", "v6", "v7"}:
+    if heading_policy not in POLICY_ORDER and heading_policy != "reading":
         raise ValueError("UNKNOWN_HEADING_POLICY")
     if inspector is None:
         from wereadlab import inspect_epub
@@ -166,12 +166,8 @@ def verify_cached_source(
                     posixpath.dirname(src_opf), item["href"]
                 ))
                 src_data = source.read(src_name).decode("utf-8-sig")
-                expected_data, changed = dedupe_one_chapter(
-                    src_data, catalog_title=row["chapter_title"],
-                    include_source_h2=(heading_policy in {"v4", "v5", "v6", "v7"}),
-                    include_city_h2=(heading_policy in {"v5", "v6", "v7"}),
-                    include_dash_one_h2=(heading_policy in {"v6", "v7"}),
-                    include_no_id_h2=(heading_policy == "v7")
+                expected_data, changed = dedupe_with_policy(
+                    src_data, catalog_title=row["chapter_title"], policy=heading_policy
                 )
                 deduped += int(changed)
                 dest_data = book.read(chapter_name).decode("utf-8-sig")
@@ -230,8 +226,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Offline cached source EPUB parity checker")
     parser.add_argument("--book-dir", type=Path, required=True)
     parser.add_argument("--compiled", type=Path, required=True)
-    parser.add_argument("--heading-policy", choices=["v3", "v4", "v5", "v6", "v7"], default="v3",
-                        help="v4 secondTitle, v5 txtheading-1-15, v6 secondTitle-1 source H2")
+    parser.add_argument("--heading-policy", choices=POLICY_CHOICES + ("reading",), default="v3",
+                        help=("v4 secondTitle H2, v5 txtheading-1-15 H2, "
+                              "v6 secondTitle-1 H2, v7 no-id secondTitle H2, "
+                              "v8 p2 H2, v9 thirdTitle H3, v10 txtheading-1 H3 "
+                              "(safe inline citations), v11 sectitle-c H2, "
+                              "v12 copyRightTitle H2, v13 firstTitle-1 H1 "
+                              "inside bgColor-3 wrapper"))
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:

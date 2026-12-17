@@ -152,11 +152,11 @@ def audit_epub(path: Path, *, ordinal: int, provider_words: int,
     }
 
 
-def audit_book(book_dir: Path) -> dict:
+def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
     """Read-only, partial-queue friendly; fail closed on invalid SHA/snapshot."""
     book_dir = Path(book_dir)
     catalog = book_dir / "catalog.json"
-    database = book_dir / "chapters.sqlite"
+    database = db_path if db_path is not None else book_dir / "chapters.sqlite"
     if not catalog.is_file() or not database.is_file():
         raise FileNotFoundError("FROZEN_BOOK_OR_QUEUE_NOT_FOUND")
     payload = catalog.read_bytes()
@@ -169,15 +169,19 @@ def audit_book(book_dir: Path) -> dict:
         if not pinned or pinned[0] != hashlib.sha256(payload).hexdigest():
             raise ValueError("CATALOG_SNAPSHOT_HASH_MISMATCH")
         rows = conn.execute(
-            "SELECT ordinal,state,artifact_path,artifact_sha256 FROM chapters ORDER BY ordinal"
+            "SELECT ordinal,state,artifact_path,artifact_sha256,chapter_uid,catalog_order,"
+            "chapter_title FROM chapters ORDER BY ordinal"
         ).fetchall()
-    if not selected or len(rows) != len(selected):
+    if (not selected or len(rows) != len(selected)
+            or len(selected) != contents["totals"]["selected_for_export"]):
         raise ValueError("CHAPTER_CATALOG_QUEUE_COVERAGE_MISMATCH")
     warnings = []
     checked = 0
     incomplete = 0
-    for pos, (ordinal, state, artifact, expected_sha) in enumerate(rows):
-        if ordinal != pos + 1:
+    for pos, (ordinal, state, artifact, expected_sha, uid, order, title) in enumerate(rows):
+        row = selected[pos]
+        if (ordinal != pos + 1 or uid != str(row["chapter_uid"])
+                or order != int(row["order"]) or title != str(row["title"])):
             raise ValueError("QUEUE_CHAPTER_ORDER_MISMATCH")
         if state != "COMPLETE":
             incomplete += 1

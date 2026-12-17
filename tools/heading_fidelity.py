@@ -12,99 +12,46 @@ cookies, source book text, or real chapter titles are emitted in the report.
 from __future__ import annotations
 
 import argparse
-import hashlib
-import html
 import json
 import os
 from pathlib import Path
-import re
-import shutil
 import zipfile
 
 from tools.book_assembly import _read_validated_sources
 from tools.chapter_worker import file_sha256
-
-# The FIRST <h1> must have exactly the upstream-generated plain form, without
-# attributes/nested markup. The second may be an original source H1.
-LEADING_PAIR = re.compile(
-    r"(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)"
-    r"(?P<original><h1\b[^>]*>.*?</h1>)",
-    re.I | re.S,
+from tools.heading_rules import (
+    OUTPUT_VERSION_CHOICES, OUTPUT_VERSION_POLICY, dedupe_with_policy,
+    dedupe_with_rule_ids, legacy_rule_ids, policy_for_output_version,
 )
-# In some front matter the original H1 is wrapped in a dedicated source
-# copyright-title div, so the immediate H1/H1 rule alone misses it.
-COPYRIGHT_PAIR = re.compile(
-    r'(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)'
-    r'(?P<original><div class="newCopyRightTitleWrapper">\s*'
-    r'<h1 class="newCopyRightTitle">[^<]*</h1>\s*</div>)',
-    re.I | re.S,
-)
-# P3-I: source reader section headings can be genuine <h2 class="secondTitle">.
-# The pinned exporter adds a plain H1 immediately before this source element.
-# Only enable this strictly attributed pattern for the independent v4 candidate.
-SECOND_TITLE_PAIR = re.compile(
-    r'(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)'
-    r'(?P<original><h2 class="secondTitle" id="[^"]+">[^<]*</h2>)',
-    re.I | re.S,
-)
-# P4-F: this book has an original source H2 of a different exact class.
-# This rule is isolated in v5 to preserve earlier version policies.
-CITY_SECTION_PAIR = re.compile(
-    r'(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)'
-    r'(?P<original><h2 class="txtheading-1-15" id="[^"]+">[^<]*</h2>)',
-    re.I | re.S,
-)
-# P5-B: genuine <h2 class="secondTitle-1"> in a separately proven source
-# family has no ID attribute. Only a class-exact, immediately adjacent original
-# H2 qualifies; the same frozen catalog title must match both nodes.
-SECOND_TITLE_DASH_ONE_PAIR = re.compile(
-    r'(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)'
-    r'(?P<original><h2 class="secondTitle-1">[^<]*</h2>)',
-    re.I | re.S,
-)
-# P8-B: exact source <h2 class="secondTitle"> without an id, observed in
-# a separate source family. This NEVER activates in the earlier versions.
-SECOND_TITLE_NO_ID_PAIR = re.compile(
-    r'(<body\b[^>]*>\s*)(?P<generated><h1>[^<]*</h1>)(?P<gap>\s*)'
-    r'(?P<original><h2 class="secondTitle">[^<]*</h2>)',
-    re.I | re.S,
-)
-HEADING_TEXT = re.compile(r"<[^>]*>", re.S)
-
-
-def _heading_text(markup: str) -> str:
-    return "".join(html.unescape(HEADING_TEXT.sub("", markup)).split())
-
 
 def dedupe_one_chapter(xhtml: str, *, catalog_title: str,
                        include_source_h2: bool = False,
                        include_city_h2: bool = False,
                        include_dash_one_h2: bool = False,
-                       include_no_id_h2: bool = False) -> tuple[str, bool]:
-    match = LEADING_PAIR.search(xhtml) or COPYRIGHT_PAIR.search(xhtml)
-    if match is None and include_source_h2:
-        match = SECOND_TITLE_PAIR.search(xhtml)
-    if match is None and include_city_h2:
-        match = CITY_SECTION_PAIR.search(xhtml)
-    if match is None and include_dash_one_h2:
-        match = SECOND_TITLE_DASH_ONE_PAIR.search(xhtml)
-    if match is None and include_no_id_h2:
-        match = SECOND_TITLE_NO_ID_PAIR.search(xhtml)
-    if not match:
-        return xhtml, False
-    generated = _heading_text(match.group("generated"))
-    original = _heading_text(match.group("original"))
-    expected = "".join(catalog_title.split())
-    if not generated or generated != original or generated != expected:
-        return xhtml, False
-    # The leading H1 is precisely the generated header of the pinned exporter.
-    # We remove only its bytes; source H1 and all images/text are untouched.
-    start, end = match.span("generated")
-    transformed = xhtml[:start] + xhtml[end:]
-    # Reconstruction invariant protects against unexpected parser behavior.
-    if transformed[:start] + xhtml[start:end] + transformed[start:] != xhtml:
-        raise ValueError("HEADING_RECONSTRUCTION_FAILED")
-    return transformed, True
+                       include_no_id_h2: bool = False,
+                       include_p2_h2: bool = False,
+                       include_third_title_h3: bool = False,
+                       include_txtheading_h3_id: bool = False,
+                       include_sectitle_h2_id: bool = False,
+                       include_copy_right_title_h2: bool = False,
+                       include_first_title_bgcolor: bool = False) -> tuple[str, bool]:
+    """Compatibility wrapper; rule definitions live in tools.heading_rules."""
+    return dedupe_with_rule_ids(
+        xhtml,
+        catalog_title=catalog_title,
+        rule_ids=legacy_rule_ids(
+            include_source_h2=include_source_h2,
+            include_city_h2=include_city_h2,
+            include_dash_one_h2=include_dash_one_h2,
+            include_no_id_h2=include_no_id_h2,
+            include_p2_h2=include_p2_h2,
+            include_third_title_h3=include_third_title_h3,
+            include_txtheading_h3_id=include_txtheading_h3_id,
+            include_sectitle_h2_id=include_sectitle_h2_id,
+            include_copy_right_title_h2=include_copy_right_title_h2,
+            include_first_title_bgcolor=include_first_title_bgcolor,
+        ),
+    )
 
 
 def _source_qa(book_dir: Path, source: Path, inspector):
@@ -140,8 +87,7 @@ def audit_and_build(
     original_sha, expected, old_check = _source_qa(book_dir, source, inspector)
     if len(entries) != expected:
         raise ValueError("CHAPTER_COVERAGE_MISMATCH")
-    if target_version not in {"v2-headings", "v3-headings", "v4-headings", "v5-headings", "v6-headings", "v7-headings"}:
-        raise ValueError("UNKNOWN_VERSIONED_OUTPUT")
+    policy = policy_for_output_version(target_version)
     new_epub = book_dir / "final" / target_version / "book.epub"
     changed_ordinals: list[int] = []
     affected = {}
@@ -155,12 +101,8 @@ def audit_and_build(
             if chapter_path not in known_paths:
                 raise ValueError("SOURCE_CHAPTER_PATH_MISSING")
             xhtml = z.read(chapter_path).decode("utf-8-sig")
-            new, changed = dedupe_one_chapter(
-                xhtml, catalog_title=row["chapter_title"],
-                include_source_h2=(target_version in {"v4-headings", "v5-headings", "v6-headings", "v7-headings"}),
-                include_city_h2=(target_version in {"v5-headings", "v6-headings", "v7-headings"}),
-                include_dash_one_h2=(target_version in {"v6-headings", "v7-headings"}),
-                include_no_id_h2=(target_version == "v7-headings"),
+            new, changed = dedupe_with_policy(
+                xhtml, catalog_title=row["chapter_title"], policy=policy
             )
             if changed:
                 changed_ordinals.append(n)
@@ -169,6 +111,7 @@ def audit_and_build(
         "status": "H1_AUDIT_READY" if not build_versioned
                   else "H1_VERSIONED_CANDIDATE_READY_FIDELITY_UNVERIFIED",
         "source_chapter_count": expected,
+        "heading_policy": policy,
         "source_sha256": original_sha,
         "source_epub_bytes": source.stat().st_size,
         "deduplicated_count": len(changed_ordinals),
@@ -177,7 +120,10 @@ def audit_and_build(
             "At the start of body, a generated plain <h1>catalog title</h1> "
             "precedes an identical source title (H1, wrapped copyright H1, or "
             "v4 secondTitle H2, v5 txtheading-1-15 H2, or "
-            "v6 secondTitle-1 H2, or v7 secondTitle H2 without id); "
+            "v6 secondTitle-1 H2, v7 secondTitle H2 without id, "
+            "v8 exact p2 H2, v9 thirdTitle H3, v10 txtheading-1 H3, "
+            "v11 sectitle-c H2, v12 copyRightTitle H2, or "
+            "v13 firstTitle-1 H1 inside bgColor-3 wrapper); "
             "matches frozen catalog."
         ),
         "original_unchanged": True,
@@ -238,17 +184,23 @@ def main():
     parser.add_argument("--book-dir", type=Path, required=True)
     parser.add_argument("--build-versioned", action="store_true",
                         help="Write a versioned EPUB while preserving the original")
-    parser.add_argument("--output-version", choices=["v2-headings", "v3-headings", "v4-headings", "v5-headings", "v6-headings", "v7-headings"],
+    parser.add_argument("--output-version", choices=OUTPUT_VERSION_CHOICES,
                         default="v2-headings")
     args = parser.parse_args()
     import wereadlab
-    outcome = audit_and_build(
-        book_dir=args.book_dir, inspector=wereadlab.inspect_epub,
-        build_versioned=args.build_versioned,
-        target_version=args.output_version,
-    )
+    try:
+        outcome = audit_and_build(
+            book_dir=args.book_dir, inspector=wereadlab.inspect_epub,
+            build_versioned=args.build_versioned,
+            target_version=args.output_version,
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
+        code = str(exc) if str(exc).isupper() and len(str(exc)) < 80 else type(exc).__name__
+        print(json.dumps({"status": "HEADING_AUDIT_BLOCKED", "error_code": code,
+                          "full_book_confirmed": False}))
+        return 2
     print(json.dumps(outcome, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

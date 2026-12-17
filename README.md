@@ -4,6 +4,48 @@
 
 > 当前 CLI 编号仍为 **v0.1.0**。个人授权环境已完成两部不同 EPUB 书籍的整书结构/机器 QA（共 22 章和 66 章），并有分布式章节文字来源抽查与私人云盘读回证据；**出版社底本、图文版式与全书逐页的人为终审仍未通过，不宣称 `FULL_BOOK_CONFIRMED`**。正式发布版本编号需另行评审。
 
+## 末批复核、阅读版与行内字图
+
+先固定书目目录和数据库，按下文试采并核查实质正文。试采通过后可在 PowerShell 运行以下命令。将路径换成本书目录。
+
+~~~powershell
+$book = ".local/library/BOOK_ID"
+python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 4 --until-done --json
+~~~
+
+每批后重读 SQLite。即使最后一批不足 4 项、正好满批，或上次在末批提交后断开，重跑同一命令都能核对完成状态。队列已齐时不加载采集器、不请求登录。未指定 --until-done 时仍只跑一批。
+
+- CHAPTERS_FETCHED_PENDING_FULL_QA 表示全部条目已完成，并通过目录、UID、顺序、文件与 SHA-256 检查。查看 preassembly 和 next_action。REVIEW_RISKS 需要查清短页或图片风险，ASSEMBLE_AND_VERIFY 可以继续组装。两者都保留 full_book_confirmed=false。
+- QUEUE_STALLED 或 QUEUE_STATUS_CONFLICT 表示没有进展或返回状态与数据库冲突。先查 queue status。发生阻断、失败或哈希异常时停止，不自动重置。只在查明失败原因后使用 --retry-failed。
+- 使用 --until-done 时指定 --db，每批最多 4 项。远程调用超时先检查原进程和同一队列，避免并发启动。
+
+### 生成并核对阅读版
+
+~~~powershell
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format epub --format md --format txt --json
+$edition = "$book/final/reading"
+python -m tools.cached_source_parity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+~~~
+
+默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性、紧邻来源标题且三方文字一致的工具 H1。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+
+### 字图确认
+
+生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序查找 s-pic 等明确类别及行高量级的 em/rem 图片，可能漏掉未标注的字图，也可能包含装饰符号。
+
+- 本书目录中的 glyph-map.json 或显式 --glyph-map 提供原图完整 SHA-256 到单个汉字的映射。相同字图复用同一结果。单字 alt 与已确认映射冲突时保留原图并提示复核。
+- 尚未确认时，MD 保留行内图，TXT 写入带序号的待核标记。核对页可以手填或点选候选，下载该书本次映射。新映射先另存并通过 --glyph-map 指定。正文保留原图的 EPUB 和 PDF 不做文字替换。
+- 需要候选字时，可在本地安装 Pillow、fonttools、numpy 并指定已有字体。下例按实际安装情况增减 --font。程序按字形相似度返回最多三个候选，分数不代表识别概率。候选不会自动写入正文或映射。
+
+~~~powershell
+python -m tools.glyph_candidates --report "$edition/book/glyphs.json" --font C:/Windows/Fonts/simsun.ttc --font C:/Windows/Fonts/simsunb.ttf --font C:/Windows/Fonts/SimsunExtG.ttf --with-review
+# 打开更新后的 glyph-review.html，核对后下载 JSON，再指定实际保存位置
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format md --format txt --glyph-map "$HOME/Downloads/glyph-map.reviewed.json" --json
+~~~
+
+检查报告中的 glyphs.pending 和 glyphs.review_required，并在阅读器中复核字形。所有书目、映射、原图与核对结果留在本地。
+
 ## 为什么采用这个结构
 
 - 优先调用 [finlater/weread.koplugin](https://github.com/finlater/weread.koplugin) 独立 Python EPUB 提取脚本（AGPL-3.0 项目，不复制其源码）。其作者曾验证过 134 章及 282 张插图的 EPUB 导出实例。
@@ -30,8 +72,7 @@ python wereadlab.py export $readerUrl --sample 2 --format epub --format md --jso
 python wereadlab.py inspect --latest --json
 # 如果前两章只有扉页、版权页，可额外抽查目录第 5、6 个可读章节（先跳过 4 章）：
 # python wereadlab.py export $readerUrl --sample 2 --skip 4 --format epub --format md --json
-# 两章验证成功后，才运行全书导出：
-# python wereadlab.py export $readerUrl --full --format epub --format pdf --format md --format txt --json
+# 试读通过后按下文保存目录、初始化本书队列并试采，再用上面的分批命令。
 python wereadlab.py status --json
 ```
 
@@ -41,7 +82,7 @@ python wereadlab.py status --json
 
 - `login` 首次安装 Python Playwright（需要联网）并打开本地浏览器供本人扫码；未装 Chromium 时依提示安装一次。**无人值守 Agent 不应尝试自动扫码。**
 - `export` 首次自动浅克隆上游仓库至 `.local/upstream/`。上游不在每次运行时自动更新，保持版本可复现。需要更新时执行 `python wereadlab.py upstream --update`。
-- 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。传 `--full` 才取当前账号实际可读的整书章节。
+- 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。整书任务建议走可断点续跑的章节队列。
 - `inspect --latest --json` 在本地逐章列出标题、文字字符数和图片引用数，**不再联网抓书**。看到 `STRUCTURE_PASS_COMPLETENESS_UNVERIFIED` 只表示结构正常，不证明全文齐全或文字完全正确。
 - 若章节正文已取得但返回 `IMAGE_ASSETS_INCOMPLETE`（CDN 插图未下载、注释图标缺失），**不要先重新抓全书**。程序在新导出时会自动尝试图片修复；旧版留下的 `*.partial.epub` 可独立修复，不再发起章节正文请求：
 
