@@ -25,6 +25,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
+from tools.image_refs import is_image, reference, xml_images
 from tools.repair_epub_images import repair_epub_images
 from tools.catalog_snapshot import fetch_catalog, save_catalog
 from tools.checkpoint_queue import init_queue, inspect_queue
@@ -199,13 +200,10 @@ class BodyScanner(HTMLParser):
         if name in {"h1", "h2", "h3", "h4", "h5", "h6"} and self.heading_tag is None:
             self.heading_tag = name
             self.heading_parts = []
-        if name in {"script", "style"}:
+        if name in {"script", "style", "noscript"}:
             self.in_hidden += 1
-        if name in {"img", "image"}:
-            a = dict(attrs)
-            src = a.get("src") or a.get("href") or a.get("xlink:href")
-            if src:
-                self.images.append(html.unescape(src))
+        if is_image(name) and not self.in_hidden:
+            self.images.append(reference(dict(attrs)))
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -215,7 +213,7 @@ class BodyScanner(HTMLParser):
                 self.headings.append(heading[:160])
             self.heading_tag = None
             self.heading_parts = []
-        if tag in {"script", "style"} and self.in_hidden:
+        if tag in {"script", "style", "noscript"} and self.in_hidden:
             self.in_hidden -= 1
 
     def handle_data(self, data):
@@ -255,7 +253,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
             opfdir, items, spine, title = epub_index(z)
             report.update(title=title, spine_chapters=len(spine), text_characters=0,
                           manifest_images=sum(x.get("media-type", "").startswith("image/") for x in items.values()),
-                          broken_spine=[], broken_images=[], remote_images=[], image_references=0,
+                          xml_checked=0, image_scan_mismatches=[], broken_spine=[], broken_images=[], remote_images=[], image_references=0,
                           very_short_chapters=[], chapter_summaries=[])
             for index, item_id in enumerate(spine, 1):
                 item = items.get(item_id)
@@ -264,8 +262,14 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
                     report["broken_spine"].append(item_id)
                     continue
                 scanner = BodyScanner()
-                scanner.feed(z.read(path_in_zip).decode("utf-8-sig", errors="replace"))
+                markup = z.read(path_in_zip).decode("utf-8-sig", errors="replace")
+                scanner.feed(markup)
                 scanner.close()
+                refs = xml_images(markup)
+                if refs is not None:
+                    report["xml_checked"] += 1
+                    if refs != scanner.images:
+                        report["image_scan_mismatches"].append(index)
                 report["chapter_summaries"].append({
                     "index": index,
                     "heading": scanner.headings[0] if scanner.headings else "",
@@ -277,6 +281,9 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
                     report["very_short_chapters"].append(index)
                 for src in scanner.images:
                     report["image_references"] += 1
+                    if not src:
+                        report["broken_images"].append(path_in_zip + "#missing-source")
+                        continue
                     local = zip_local_ref(path_in_zip, src)
                     if local is None:
                         report["remote_images"].append(src)
@@ -289,7 +296,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
             report["broken_images"] = sorted(set(report["broken_images"]))
             report["remote_images"] = sorted(set(report["remote_images"]))
             ok = (report["zip_crc_ok"] and report["mimetype_ok"] and bool(spine) and
-                  not report["broken_spine"] and not report["broken_images"] and
+                  not report["image_scan_mismatches"] and not report["broken_spine"] and not report["broken_images"] and
                   not report["remote_images"] and (report["text_characters"] > 0 or report["image_references"] > 0) and
                   (expected is None or len(spine) == expected))
             report["status"] = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED" if ok else "STRUCTURE_INCOMPLETE"
@@ -305,6 +312,8 @@ class MarkdownWriter(HTMLParser):
         self.parts: list[str | dict] = []
         self.ordinal = ordinal
         self.image_index = 0
+        self.references = []
+        self.plate_stack = []
         self.glyphs = glyphs
         self.read_image = read_image
         self.prefix = prefix
@@ -328,6 +337,12 @@ class MarkdownWriter(HTMLParser):
             return
         if not self.in_body or self.skip_depth:
             return
+        if tag in {"div", "p", "figure", "figcaption"}:
+            classes = set((dict(attrs).get("class") or "").lower().split())
+            # A caption can itself contain inline glyphs.
+            plate = tag == "figure" or bool(classes & {"qrbodypic", "bodypic", "plate"})
+            caption = tag == "figcaption" or bool(classes & {"imgdescript", "imgtitle", "caption"})
+            self.plate_stack.append((tag, False if caption else plate or self._plate()))
         if tag == "p":
             self.in_paragraph = True
             self.has_text = False
@@ -338,20 +353,23 @@ class MarkdownWriter(HTMLParser):
             self.parts.append("\n\n" + "#" * int(tag[1]) + " ")
         if tag == "br":
             self.parts.append("\n")
-        if tag in {"img", "image"}:
+        if is_image(tag):
             self.image_index += 1
             a = dict(attrs)
-            src = a.get("src") or a.get("xlink:href") or a.get("href")
+            src = reference(a)
+            self.references.append(src)
             if not src:
+                self.missing_images.append("missing-source")
                 return
             original = zip_local_ref(self.document, src)
             if original is None or original not in self.names:
                 self.missing_images.append(src)
                 return
             local = self.image_map.setdefault(original, f"images/{len(self.image_map)+1:04d}{Path(original).suffix or '.jpg'}")
-            explicit = inline_candidate(a)
-            header = self.prefix(original) if self.in_paragraph and self.prefix and not explicit else b""
-            if self.glyphs is not None and inline_candidate(a, inside_text=self.in_paragraph, header=header):
+            header = self.prefix(original) if self.prefix and not self._plate() else b""
+            explicit = inline_candidate(a, header=header, plate=self._plate())
+            if self.glyphs is not None and inline_candidate(
+                    a, inside_text=self.in_paragraph, header=header, plate=self._plate()):
                 if explicit or self.has_text:
                     self._confirm_inline()
                     self.parts.append(self.glyphs.record(self.ordinal, self.image_index, a,
@@ -361,6 +379,9 @@ class MarkdownWriter(HTMLParser):
                 # Leading unmarked images need actual text in the same paragraph.
                 self.leading_icons.append((len(self.parts), self.image_index, a, original, local))
             self.parts.append(f"\n\n![image]({local})\n\n")
+
+    def _plate(self):
+        return bool(self.plate_stack and self.plate_stack[-1][1])
 
     def _confirm_inline(self):
         for pos, number, attrs, original, local in self.leading_icons:
@@ -376,6 +397,8 @@ class MarkdownWriter(HTMLParser):
         elif tag == "p":
             self.in_paragraph = False
             self.leading_icons.clear()
+        if self.plate_stack and self.plate_stack[-1][0] == tag:
+            self.plate_stack.pop()
 
     def handle_data(self, data):
         if self.in_body and not self.skip_depth:
@@ -391,6 +414,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     directory.mkdir(parents=True, exist_ok=True)
     output_md = directory / "fulltext.md"
     fragments = []
+    reference_count = 0
     image_map: dict[str, str] = {}
     missing = []
     with zipfile.ZipFile(path) as z:
@@ -398,7 +422,10 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
         opfdir, manifest, spine, book_title = epub_index(z)
         def prefix(name):
             with z.open(name) as fp:
-                return fp.read(24)
+                header = fp.read(24)
+                if header.startswith(b"\xff\xd8"):
+                    header += fp.read(65536)
+                return header
         fragments.append(["# " + book_title])
         for ordinal, ident in enumerate(spine, 1):
             entry = manifest.get(ident)
@@ -409,7 +436,13 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
                 continue
             writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
                                     glyphs=glyphs, read_image=z.read, prefix=prefix)
-            writer.feed(z.read(document).decode("utf-8-sig", errors="replace"))
+            markup = z.read(document).decode("utf-8-sig", errors="replace")
+            writer.feed(markup)
+            writer.close()
+            refs = xml_images(markup)
+            if refs is not None and refs != writer.references:
+                raise ValueError("MARKDOWN_IMAGE_TRAVERSAL_MISMATCH")
+            reference_count += writer.image_index
             fragments.append(writer.parts)
             missing.extend(writer.missing_images)
         for original, local in image_map.items():
@@ -424,6 +457,8 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(rendered)).strip() + "\n"
     output_md.write_text(text, encoding="utf-8")
     produced = {"md": str(output_md), "images": len(image_map), "unresolved_images": missing, "glyphs": summary}
+    produced["image_references"] = reference_count
+    produced["non_glyph_references"] = reference_count - summary["total"]
     if include_text:
         txt = directory / "fulltext.txt"
         plain = re.sub(r"(?m)^#{1,6} ", "", text)
@@ -672,9 +707,17 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    images = sub.add_parser("pdf-images", help="按 EPUB 图序核对 PDF 中的原始 JPEG、像素和透明度")
+    images.add_argument("epub", type=Path)
+    images.add_argument("pdf", type=Path)
+    images.add_argument("--restore-to", type=Path, help="将可明确匹配的 JPEG 或透明图恢复到新 PDF 并复核")
+    images.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "pdf-images":
+        from tools.pdf_images import check_images
+        data = result(**check_images(args.epub, args.pdf, args.restore_to))
     elif args.command == "pdf-compare":
         from tools.pdf_compare import compare_pdfs
         try:
@@ -770,6 +813,10 @@ def main(argv: list[str] | None = None) -> int:
                             glyph_map=mapping,
                         )
                         data["glyphs"] = converted["glyphs"]
+                        data["markdown_images"] = {k: converted[k] for k in
+                                                   ("images", "image_references", "non_glyph_references")}
+                        if converted["image_references"] != data["validation"]["image_references"]:
+                            failures.append("MARKDOWN_IMAGE_COUNT_MISMATCH")
                         artifacts.update({k:v for k,v in converted.items() if k in formats})
                         if converted["unresolved_images"]:
                             failures.append("MARKDOWN_UNRESOLVED_IMAGE")
@@ -782,6 +829,12 @@ def main(argv: list[str] | None = None) -> int:
                             proc = run([converter, str(target), str(pdf), "--paper-size", "a4"])
                             if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
                                 artifacts["pdf"] = str(pdf)
+                                if args.reading_edition:
+                                    from tools.pdf_images import check_conversion
+                                    data["pdf_images"] = check_conversion(target, pdf)
+                                    status = data["pdf_images"]["status"]
+                                    if status not in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
+                                        failures.append(status)
                             else:
                                 failures.append("PDF_CONVERSION_FAILED")
                     data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
@@ -943,7 +996,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

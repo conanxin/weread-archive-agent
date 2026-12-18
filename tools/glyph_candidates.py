@@ -136,14 +136,18 @@ def _read_images(report_path):
 
 
 def review(report_path: Path, fonts: list[Path], references=()) -> dict:
-    images, examples = {}, []
+    images, examples, compounds = {}, [], 0
     for path in [report_path, *references]:
         for row, raw in _read_images(path):
             if row.get("evidence") == "map" and is_han(row["character"]):
                 examples.append((row["character"], raw))
             elif path == report_path and not row["character"]:
-                images[row["sha256"]] = raw
-    return {"status": "CANDIDATES_ONLY", "unique_unresolved": len(images),
+                if row.get("possible_compound"):
+                    compounds += 1
+                else:
+                    images[row["sha256"]] = raw
+    return {"status": "CANDIDATES_ONLY", "unique_unresolved": len(images) + compounds,
+            "skipped_compounds": compounds,
             "reference_images": len(examples), "candidates": suggest(images, fonts, examples)}
 
 

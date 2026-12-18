@@ -28,7 +28,7 @@ python -m tools.cached_source_parity --book-dir "$book" --compiled "$edition/boo
 python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
 ~~~
 
-默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性、紧邻来源标题且三方文字一致的工具 H1。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性、紧邻来源标题且三方文字一致的工具 H1。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
 
 ### 目录和多份正文
 
@@ -37,9 +37,11 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 - 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
 - `chapters/NNNN.bodies.json` 记录各段文字数、注释字数和图片数，多段时还记录核对摘要。`source_bodies.multi_body` 列出多段条目，`unrecorded` 列出缺少证据的旧缓存。旧章节包可能早已缺页，需要用保留的原始响应或重新取得的来源复核对应条目。单靠重新组装无法还原缺失内容。
 
+对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
+
 ### 字图确认
 
-生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序查找 s-pic 等明确类别、行高量级的 em/rem 图片和有文字段落里的小幅 GIF/PNG。核对页会显示局部上下文，单独存入本地 glyph-context.json。小图可能含装饰符号，需看原图确认。
+生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序识别 s-pic、h-pic 等类别、行高量级的 em/rem 图片和文字中的小幅 GIF、PNG、JPEG。结合像素尺寸、长宽比和上下文排除窄长图版。疑似多字符图计入 possible_compounds 和待核总数，跳过单字候选搜索。核对页会显示局部上下文，单独存入本地 glyph-context.json。小图可能含装饰符号，需看原图确认。
 
 - 本书目录中的 glyph-map.json 或显式 --glyph-map 提供原图完整 SHA-256 到单个汉字的映射。相同字图复用同一结果。单字 alt 与已确认映射冲突时保留原图并提示复核。
 - 尚未确认时，MD 保留行内图，TXT 写入带序号的待核标记。核对页可以手填或点选候选，下载该书本次映射。新映射先另存并通过 --glyph-map 指定。阅读版 EPUB 保留原图，仅按已确认的哈希映射补空 alt。校验器同时检查原图字节和补入的字符，使用外部映射时也要给 cached_source_parity 指定同一份 --glyph-map。
@@ -55,6 +57,22 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 ~~~
 
 检查报告中的 glyphs.pending 和 glyphs.review_required，并在阅读器中复核字形。所有书目、映射、原图与核对结果留在本地。
+
+### 按 EPUB 原图核对 PDF
+
+~~~powershell
+python -m pip install "PyMuPDF>=1.24,<2" "Pillow>=10"
+python wereadlab.py pdf-images "$edition/book.epub" "$edition/book.pdf" --json
+# 仅在确认需要恢复时指定一个尚不存在的文件
+python wereadlab.py pdf-images "$edition/book.epub" "$edition/book.pdf" --restore-to "$edition/restored.pdf" --json
+~~~
+
+比较 EPUB 正文顺序与 PDF 实际绘制的位图，含重复出现的图片。封面也要两边对应。检查尺寸、JPEG 原始字节、其他静态位图的 RGB 和透明度。CSS 背景、矢量绘图及页面裁切不在此项核对范围内。另用下方的 pdf-compare 检查相同版式的页面。
+
+- `PDF_IMAGES_EXACT` 表示上述检查一致。若无差异，不另存副本。
+- `PDF_IMAGES_RESTORED` 表示另存后已重新打开核验。JPEG 恢复需要显式指定 --restore-to，图序、尺寸和图像相似性必须支持唯一对应。建议抽看修复页。
+- `PDF_IMAGES_REVIEW` 表示仍有缺图、顺序或内容差异、映射歧义等问题。检查 issue_codes 和 examples，有未解决项时不生成部分修复副本。
+- 使用 --reading-edition --format pdf 时，Calibre 转换后自动核验。只在透明通道相同、黑底和白底合成逐像素一致且匹配唯一时恢复透明图的原始 RGB。查看 CLI JSON 的 pdf_images，依赖缺失、核验出错或仍需复核会标为 FORMAT_PARTIAL。
 
 ### 比较原件与交付 PDF
 

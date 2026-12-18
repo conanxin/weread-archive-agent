@@ -20,6 +20,7 @@ from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.inline_glyphs import read_map
+from tools.image_refs import is_image, reference, xml_images
 from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy
 
 PASS = "P3H_CACHED_SOURCE_PARITY_PASS"
@@ -40,20 +41,19 @@ class BodyReader(HTMLParser):
         tag = tag.lower()
         if tag == "body":
             self.body_depth += 1
-        if tag in {"script", "style"}:
+        if tag in {"script", "style", "noscript"}:
             self.skip_depth += 1
-        if self.body_depth and tag in {"img", "image"}:
+        if self.body_depth and not self.skip_depth and is_image(tag):
             attrs = dict(attributes)
             self.images.append({
-                "src": attrs.get("src") or attrs.get("href")
-                       or attrs.get("xlink:href") or "",
+                "src": reference(attrs),
                 "alt": attrs.get("alt") or "",
             })
 
     def handle_endtag(self, tag):
         if tag.lower() == "body":
             self.body_depth = max(0, self.body_depth - 1)
-        if tag.lower() in {"script", "style"}:
+        if tag.lower() in {"script", "style", "noscript"}:
             self.skip_depth = max(0, self.skip_depth - 1)
 
     def handle_data(self, value):
@@ -137,6 +137,7 @@ def verify_cached_source(
         flag("COMPILED_EPUB_STRUCTURE_INVALID")
     if candidate.get("spine_chapters") != len(chapters):
         flag("CHAPTER_COVERAGE_MISMATCH")
+    xml_checked = 0
     body_count = used_refs = deduped = compared = 0
     source_hashes: list[str] = []
     compiled_hashes: list[str] = []
@@ -188,6 +189,12 @@ def verify_cached_source(
                 else:
                     body_count += len(first_text)
                     compared += 1
+                for data, observed in ((expected_data, first), (dest_data, second)):
+                    refs = xml_images(data)
+                    if refs is not None:
+                        xml_checked += 1
+                        if refs != [ref["src"] for ref in observed.images]:
+                            flag("IMAGE_TRAVERSAL_MISMATCH", ordinal)
                 if len(first.images) != len(second.images):
                     flag("IMAGE_REFERENCE_COUNT_MISMATCH", ordinal)
                 for ref_a, ref_b in zip(first.images, second.images):
@@ -221,6 +228,7 @@ def verify_cached_source(
         "normalized_body_characters_matched": body_count,
         "source_proven_generated_h1_removed": deduped,
         "image_reference_pairs_checked": used_refs,
+        "xml_documents_checked": xml_checked,
         "verified_glyph_alts": verified_glyph_alts,
         "source_manifest_image_entries": len(source_hashes),
         "compiled_manifest_image_entries": len(compiled_hashes),

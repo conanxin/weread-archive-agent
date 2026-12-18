@@ -25,8 +25,8 @@ import zipfile
 from tools.chapter_worker import file_sha256, GOOD_EPUB
 from tools.reading_toc import ReadingTOC
 from tools.inline_glyphs import label_images, read_map
+from tools.image_refs import IMAGE_TAG
 
-IMAGE_TAG = re.compile(r"<(?:img|image)\b[^>]*>", re.I | re.S)
 STYLE_LINK = re.compile(r"<link\b[^>]*>", re.I | re.S)
 SOURCE_ATTRIBUTE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 STYLESHEET_URL = re.compile(r"url\s*\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
@@ -327,6 +327,7 @@ def assemble_book(
     toc = ReadingTOC() if reading_edition else None
     coverage = {"unrecorded": [], "multi_body": []}
     report["source_bodies"] = coverage
+    checked_images = 0
     chapter_data = []
     media: list[tuple[str,str,Path,str]] = []
     for item in items:
@@ -339,6 +340,17 @@ def assemble_book(
             from tools.chapter_bodies import verify_written
             verify_written(item["file"], record, raw=False)
             coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
+        if record.get("bodies"):
+            # Repair can turn note.png into a span. Only use exact counts when
+            # non-note images are known or no note expansion has occurred.
+            expected = record.get("non_note_images")
+            parts = record["bodies"]
+            if expected is None and all("images" in p and not p.get("note_characters") for p in parts):
+                expected = sum(p["images"] for p in parts)
+            if expected is not None:
+                if item["image_references"] < expected:
+                    raise ValueError("SOURCE_IMAGE_COUNT_SHORTFALL")
+                checked_images += 1
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
         if reading_edition:
             text, reason = reading_heading(text, catalog_title=item["chapter_title"])
@@ -380,6 +392,9 @@ def assemble_book(
     verification = inspector(staged, expected=len(items))
     if verification["status"] != GOOD_EPUB:
         raise ValueError("ASSEMBLED_EPUB_STRUCTURE_INCOMPLETE")
+    if verification["image_references"] != sum(item["image_references"] for item in items):
+        raise ValueError("ASSEMBLED_IMAGE_COUNT_MISMATCH")
+    report["image_receipts_checked"] = checked_images
     os.replace(staged, output)
     report.update(
         status="BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED",

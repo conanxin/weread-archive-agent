@@ -27,6 +27,8 @@ def write_review(directory: Path, rows: list[dict], candidates: dict | None = No
         )
         label = {"map": "本书映射", "alt": "替代文字", "unknown": "待核",
                  "conflict": "证据冲突，保留原图"}[first["evidence"]]
+        if first.get("possible_compound"):
+            label += " · 可能为多字或符号，请先核对原图"
         cards.append(f'''<section>
 <img alt="字图" src="{image}"><div><b>{label} · {len(entries)} 处</b>
 <p>条目.图序　{places}</p>{context}<small>{key}</small></div>

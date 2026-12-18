@@ -7,6 +7,8 @@ import html
 import re
 import unicodedata
 
+from tools.image_refs import is_image, reference, xml_images
+
 
 class BodyScan(HTMLParser):
     def __init__(self, source):
@@ -35,9 +37,8 @@ class BodyScan(HTMLParser):
             data = dict(attrs)
             if "id" in data or "href" in data or "xlink:href" in data:
                 self.active["tags"].append((self.position(), self.get_starttag_text(), data))
-            if tag in ("image", "img"):
-                self.active["images"].append(data.get("src") or data.get("href")
-                                             or data.get("xlink:href") or "")
+            if is_image(tag):
+                self.active["images"].append(reference(data))
 
                 if self.active["images"][-1].lower().split("?")[0].endswith("note.png"):
                     self.active["note_characters"] += len("".join((data.get("alt") or "").split()))
@@ -126,14 +127,22 @@ def _digest(text):
     return sha256(text.encode("utf-8")).hexdigest()
 
 
+def image_evidence(source):
+    parts = BodyScan(source).parts
+    images = [url for part in parts for url in part["images"]]
+    independent = xml_images(source)
+    if independent is not None and independent != images:
+        raise ValueError("BODY_IMAGE_TRAVERSAL_MISMATCH")
+    return {"image_order_sha256": _digest("\0".join(images)),
+            "non_note_images": sum(not url.lower().split("?")[0].endswith("note.png")
+                                   for url in images)}
+
+
 def evidence(source):
     from tools.source_parity_audit import normalized_body
     parts = BodyScan(source).parts
-    images = [url for part in parts for url in part["images"]]
     return {"bodies": metrics(parts), "text_sha256": _digest(normalized_body(source)),
-            "image_order_sha256": _digest("\0".join(images)),
-            "non_note_images": sum(not url.lower().split("?")[0].endswith("note.png")
-                                   for url in images)}
+            **image_evidence(source)}
 
 
 def verify_written(epub, proof, *, raw):

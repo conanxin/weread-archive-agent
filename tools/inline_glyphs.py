@@ -1,4 +1,5 @@
 """Record inline glyphs by occurrence; resolve only explicit, unambiguous evidence."""
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -6,6 +7,7 @@ import re
 import unicodedata
 
 from tools.glyph_review import write_review
+from tools.image_refs import image_dimensions as raster_size
 
 
 def is_han(char: str) -> bool:
@@ -34,20 +36,35 @@ def read_map(path: Path | None) -> dict:
     return mapping
 
 
-def inline_candidate(attrs: dict, *, inside_text=False, header=b"") -> bool:
+def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
     classes = set((attrs.get("class") or "").lower().split())
     if (classes.intersection({"qqreader-footnote", "footnote", "icon", "emoji", "decoration"})
             or (attrs.get("src") or "").lower().split("?")[0].split("/")[-1] == "note.png"):
-        return False
-    if classes.intersection({"s-pic", "gaiji", "inline-glyph", "rare-char"}):
-        return True
-    # Tiny explicit line-relative sizes can identify unclassed inline images.
-    # A short alt alone is not sufficient (e.g. a full-page illustration).
+        return None
+    if plate or any(re.fullmatch(r"width\d+|bodypic|qrbodypic|plate", c) for c in classes):
+        return None
+    size = raster_size(header)
+    if size:
+        w, h = size
+        # A line-height style or a class cannot turn a tall plate into a character.
+        if min(size) < 1 or max(size) > 256 or not .35 <= w/h <= 4:
+            return None
+    for label in ("s-pic", "h-pic", "gaiji", "inline-glyph", "rare-char"):
+        if label in classes:
+            return label
+    if "inline" in classes and inside_text and size and 10 <= min(size) and max(size) <= 128:
+        return "inline"
     style = (attrs.get("style") or "").lower()
+    if re.search(r"(?:^|;)\s*(?:width|height)\s*:\s*"
+                 r"(?:0?\.\d+|1(?:\.\d+)?|2(?:\.0+)?)r?em\s*(?:;|$)", style):
+        return "em"
     if inside_text and len((attrs.get("alt") or "").strip()) <= 1 and small_raster(header):
-        return True
-    return bool(re.search(r"(?:^|;)\s*(?:width|height)\s*:\s*"
-                          r"(?:0?\.\d+|1(?:\.\d+)?|2(?:\.0+)?)r?em\s*(?:;|$)", style))
+        return "small"
+    return None
+
+
+def inline_candidate(attrs: dict, **kwargs) -> bool:
+    return glyph_reason(attrs, **kwargs) is not None
 
 
 class GlyphIndex:
@@ -60,10 +77,13 @@ class GlyphIndex:
         key = hashlib.sha256(raw).hexdigest()
         alt = (attrs.get("alt") or "").strip()
         labels = self.labels.setdefault(key, set())
-        if is_han(alt):
+        size = raster_size(raw)
+        compound = bool(size and size[1] and size[0] / size[1] > 1.8)
+        if is_han(alt) and not compound:
             labels.add(alt)
         row = {"id": len(self.rows) + 1, "ordinal": ordinal, "image_index": position,
-               "sha256": key, "image": image}
+               "sha256": key, "image": image, "pixels": size, "possible_compound": compound,
+               "detected_by": glyph_reason(attrs, inside_text=True, header=raw)}
         self.rows.append(row)
         return row
 
@@ -87,6 +107,8 @@ class GlyphIndex:
         summary = {"total": len(self.rows), "unique": len(self.labels),
                    "resolved": len(self.rows) - pending, "pending": pending,
                    "review_required": bool(pending)}
+        summary["detected_by"] = dict(Counter(r["detected_by"] for r in self.rows))
+        summary["possible_compounds"] = sum(r["possible_compound"] for r in self.rows)
         summary["distinct_characters"] = len({r["character"] for r in self.rows if r["character"]})
         summary["conflicts"] = sum(r["evidence"] == "conflict" for r in self.rows)
         report = directory / "glyphs.json"
@@ -107,16 +129,11 @@ def render_part(part: str | dict) -> str:
 
 
 def small_raster(header: bytes) -> bool:
-    """Sniff only a fixed-size prefix; an image's filename may have the wrong suffix."""
-    if header.startswith((b"GIF87a", b"GIF89a")):
-        width = int.from_bytes(header[6:8], "little")
-        height = int.from_bytes(header[8:10], "little")
-    elif header.startswith(b"\x89PNG\r\n\x1a\n") and header[12:16] == b"IHDR":
-        width = int.from_bytes(header[16:20], "big")
-        height = int.from_bytes(header[20:24], "big")
-    else:
+    size = raster_size(header)
+    if not size:
         return False
-    return 12 <= min(width, height) and max(width, height) <= 120 and .52 <= width/height <= 1.6
+    width, height = size
+    return 12 <= min(size) and max(size) <= 120 and .52 <= width/height <= 1.6
 
 
 def glyph_context(parts, radius=12):

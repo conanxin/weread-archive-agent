@@ -525,6 +525,14 @@ if _REGISTRY_ERRORS:
 _NOTE_MARKER = re.compile(r'<span class="weread-note-marker">〔注(?:：[^<]+)?〕</span>')
 
 
+# Reading only. Keep the historical v6/v13 policies byte-for-byte stable.
+_ID_ATTR = r"""id\s*=\s*(?:"[^"\s]+"|'[^'\s]+')"""
+_CLASS_ATTR = r"""class\s*=\s*(?:"secondTitle-1"|'secondTitle-1')"""
+_ANCHORED_SECOND = re.compile(
+    rf"\s+(?:{_ID_ATTR}(?:\s+{_CLASS_ATTR})?|{_CLASS_ATTR}\s+{_ID_ATTR})\s*"
+)
+
+
 def reading_heading(xhtml: str, *, catalog_title: str) -> tuple[str, str]:
     """Project only known inline notes out of the comparison, never the output."""
     bodies = list(re.finditer(r"<body\b[^>]*>", xhtml, re.I))
@@ -541,6 +549,13 @@ def reading_heading(xhtml: str, *, catalog_title: str) -> tuple[str, str]:
         nested = _nested_tag_names(projected)
         if any(tag.lower() not in INLINE_HEADING_TAGS | {"br"} for tag in nested):
             return xhtml, "non_text_heading"
+        if pair["level"] == "2" and _ANCHORED_SECOND.fullmatch(pair["attrs"]):
+            # Never remove a source ID, markup, or an intervening block.
+            title = normalize_heading(catalog_title)
+            if not title or normalize_heading(pair["generated"]) != title or normalize_heading(projected) != title:
+                return xhtml, "catalog_title_mismatch"
+            left, right = pair.span("generated")
+            return _remove_generated_heading(xhtml, start=left, end=right), "annotated" if count else "exact"
         if count:
             comparison = xhtml[:a] + projected + xhtml[b:]
             annotated = True

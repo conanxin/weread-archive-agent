@@ -20,7 +20,7 @@ import sys
 from typing import Any, Callable
 
 from tools.catalog_snapshot import load_provider
-from tools.chapter_bodies import evidence, merge_bodies, verify_written
+from tools.chapter_bodies import evidence, image_evidence, merge_bodies, verify_written
 from tools.checkpoint_queue import queue_report
 
 GOOD_EPUB = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED"
@@ -274,6 +274,13 @@ def _resume_or_capture(
             raise ValueError("STRUCTURE_INCOMPLETE")
         if proof:
             verify_written(staged, proof, raw=True)
+        elif len(stats) == 1:
+            # A single provider body can also lose nested references. Compare
+            # before repair changes paths and converts note icons to text.
+            from tools.source_parity_audit import _chapter_xhtml
+            proof = {"bodies": stats, **image_evidence(xhtml)}
+            if proof["image_order_sha256"] != image_evidence(_chapter_xhtml(staged))["image_order_sha256"]:
+                raise ValueError("BODY_IMAGE_MISMATCH")
         tmp = receipt.with_suffix(".tmp")
         tmp.write_text(json.dumps(proof or {"bodies": stats}), encoding="utf-8")
         os.replace(tmp, receipt)

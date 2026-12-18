@@ -22,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package
+from tools.image_refs import is_image, reference, image_dimensions
 
 
 class BodyScanner(HTMLParser):
@@ -39,10 +40,8 @@ class BodyScanner(HTMLParser):
             self.body += 1
         if tag in {"script", "style"}:
             self.skip += 1
-        if self.body and not self.skip and tag in {"img", "image"}:
-            self.image_refs.append(
-                attrs.get("src") or attrs.get("href") or attrs.get("xlink:href") or ""
-            )
+        if self.body and not self.skip and is_image(tag):
+            self.image_refs.append(reference(attrs))
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -54,36 +53,6 @@ class BodyScanner(HTMLParser):
     def handle_data(self, text):
         if self.body and not self.skip:
             self.text_parts.append(text)
-
-
-def image_dimensions(raw: bytes) -> tuple[int, int] | None:
-    """PNG/JPEG dimensions without non-stdlib runtime dependencies."""
-    if raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 24:
-        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
-    if not raw.startswith(b"\xff\xd8"):
-        return None
-    pos = 2
-    while pos + 9 < len(raw):
-        if raw[pos] != 0xFF:
-            pos += 1
-            continue
-        while pos < len(raw) and raw[pos] == 0xFF:
-            pos += 1
-        if pos >= len(raw):
-            break
-        marker = raw[pos]
-        pos += 1
-        if marker in {0xD8, 0xD9} or 0xD0 <= marker <= 0xD7:
-            continue
-        if pos + 2 > len(raw):
-            break
-        length = int.from_bytes(raw[pos:pos+2], "big")
-        if length < 2 or pos + length > len(raw):
-            break
-        if marker in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF} and length >= 7:
-            return int.from_bytes(raw[pos+5:pos+7], "big"), int.from_bytes(raw[pos+3:pos+5], "big")
-        pos += length
-    return None
 
 
 def resolve_image(document: str, ref: str) -> str | None:
