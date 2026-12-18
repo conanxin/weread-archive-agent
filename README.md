@@ -78,6 +78,27 @@ python -m tools.glyph_candidates --report $glyphs @fontArgs --corpus "$edition/b
 - 想固定保留某张图时，在书目目录的 `glyph-preserve.json` 用原图 SHA-256 作键，值填 `diagram`（示意图）、`variant`（已辨读的特殊写法）或 `uncertain`（待考）。也可显式传 `book assemble --glyph-preserve 文件名`。不要同时为同一哈希指定汉字和保留原图。确认新字后先移除对应保留项。
 - Markdown 保留这些原图，TXT 输出带类别及序号的标记。报告的 `resolved` 只统计已转写处数，`preserved` 逐类统计。待考项同时计入 `pending`。阅读版 EPUB 保留所有图片，只给已核单字补充缺失的替代文字。
 
+### 跨书字图库与新书验证
+
+沿用上节的字体参数。请把 SQLite 文件留在本机。每个 `--book` 指向含 `catalog.json`、人工核定的 `glyph-map.json` 和 `chapters/0001.epub` 等章节原件的书目目录。
+
+~~~powershell
+$db = ".local/glyph-library/confirmed.sqlite"
+python -m tools.glyph_library build --db $db --book $bookA --book $bookB
+python -m tools.glyph_library status --db $db
+python -m tools.glyph_candidates --report $glyphs @fontArgs --library $db --corpus "$edition/book/fulltext.txt" --with-review
+~~~
+
+- 更新时只传变动的书。按 `formal_book_id` 整本替换，撤回的标注同步移除。每个哈希必须能在本书的编号章节中找到原图。候选、空值和保留项不入库。只存书号、图片、哈希、像素指纹和单字。
+- 读取时排除目标书。报告上级无目录文件时，用 `--book-id` 指定正式书号。同图按白底灰度像素裁掉空白再比较，不缩放。相同像素只取一份，标注冲突时停用该图。结果仅用于核对。
+- 验证前选好从未参与开发的书，固定代码、字体和图库。对没有映射、保留项或替代文字答案的新书报告，单独制作以原图 SHA-256 为键、汉字或 null 为值的答案文件。不要给测试语料加入答案或校订本。
+
+~~~powershell
+python -m tools.glyph_candidates --report $glyphs @fontArgs --library $db --holdout --score-map $answers --corpus "$edition/book/fulltext.txt"
+~~~
+
+`--holdout` 拒绝混用 `--reference`，跳过图库已收录的同像素图。`--score-map` 在候选计算完成后才读取。`metrics` 分别统计出现次数与不同 SHA-256，列出图库重合数、未标注数、计分数、无候选数和前一、前三命中数。准确率以 `scored` 为分母，无候选计错。对照实验应使用同一批计分样本。按结构能识读、尚不能确认具体码位的古文字继续保留原图。
+
 ### 按 EPUB 原图核对 PDF
 
 ~~~powershell

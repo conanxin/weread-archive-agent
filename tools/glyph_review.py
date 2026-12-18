@@ -44,6 +44,10 @@ def write_review(directory: Path, rows: list[dict], candidates: dict | None = No
                  "conflict": "证据冲突，保留原图"}[first["evidence"]]
         if blocked.get(key) == "conflict":
             label = "参考记录冲突，保留原图"
+        elif blocked.get(key) == "known_image":
+            label = "图库已有相同图片，独立测试跳过"
+        elif blocked.get(key) == "invalid":
+            label = "未取得有效的单字图，请检查原图"
         elif blocked.get(key) == "diagram":
             label += " · 形状描述，请先核实是否为示意图"
         elif first.get("possible_compound") and not first.get("preserve"):

@@ -165,7 +165,12 @@ def _snippets(path):
     return {int(k): v for k, v in json.loads(file.read_bytes()).items()} if file.exists() else {}
 
 
-def review(report_path: Path, fonts: list[Path], references=(), *, corpus="") -> dict:
+def review(report_path: Path, fonts: list[Path], references=(), *, corpus="",
+           library_db=None, book_id=None, holdout=False) -> dict:
+    if holdout and references:
+        raise ValueError("UNTRACKED_HOLDOUT_REFERENCE")
+    if book_id is not None and library_db is None:
+        raise ValueError("BOOK_ID_REQUIRES_LIBRARY")
     rows = json.loads(report_path.read_bytes())["occurrences"]
     contexts = _snippets(report_path)
     by_hash, pending, blocked = {}, set(), {}
@@ -188,6 +193,9 @@ def review(report_path: Path, fonts: list[Path], references=(), *, corpus="") ->
     for path in [report_path, *references]:
         for row, raw in _read_images(path):
             key = row["sha256"]
+            if holdout and (row.get("character") is not None or row.get("preserve")
+                            or row.get("evidence") not in (None, "unknown")):
+                raise ValueError("HOLDOUT_HAS_LABELS")
             if row.get("evidence") == "map" and is_han(row.get("character")):
                 labels.setdefault(key, set()).add(row["character"])
                 examples[key] = (row["character"], raw)
@@ -197,10 +205,37 @@ def review(report_path: Path, fonts: list[Path], references=(), *, corpus="") ->
     conflicts.update(row["sha256"] for row in rows if row.get("evidence") == "conflict")
     for key in conflicts & pending:
         blocked[key] = "conflict"
+    extra = {}
     usable = [pair for key, pair in examples.items() if key not in conflicts]
+    if library_db is not None:
+        from tools.glyph_library import library, pixel_key, report_id
+        target = report_id(report_path, book_id)
+        pool, stats, disputed = library(library_db, exclude=target)
+        for key, pair in examples.items():
+            pixels = pixel_key(pair[1])
+            if key in conflicts or (pixels in pool and pool[pixels][0] != pair[0]):
+                disputed.add(pixels)
+            pool.setdefault(pixels, pair)
+        overlap = []
+        for key, raw in images.items():
+            if key in blocked:
+                continue
+            try:
+                pixels = pixel_key(raw)
+            except ValueError:
+                blocked[key] = "invalid"
+                continue
+            if pixels in disputed:
+                blocked[key] = "conflict"
+            elif pixels in pool:
+                overlap.append(key)
+                if holdout:
+                    blocked[key] = "known_image"
+        usable = [pair for p, pair in pool.items() if p not in disputed]
+        extra = {"library": stats, "known_images": sorted(overlap), "pixel_conflicts": len(disputed)}
     eligible = {k: v for k, v in images.items() if k not in blocked}
     choices = suggest(eligible, fonts, usable, snippets=by_hash, corpus=corpus)
-    return {"status": "CANDIDATES_ONLY", "unique_unresolved": len(pending),
+    return {**extra, "status": "CANDIDATES_ONLY", "unique_unresolved": len(pending),
             "skipped_compounds": list(blocked.values()).count("compound"),
             "skipped_diagrams": list(blocked.values()).count("diagram"),
             "preserved": list(blocked.values()).count("preserved"),
@@ -209,19 +244,51 @@ def review(report_path: Path, fonts: list[Path], references=(), *, corpus="") ->
             "candidates": choices}
 
 
+def score_holdout(report_path, result, score_map):
+    """Read reference labels only after prediction. An abstention counts as a miss."""
+    from tools.inline_glyphs import read_map
+    gold = read_map(score_map)
+    keys = [row["sha256"] for row in json.loads(report_path.read_bytes())["occurrences"]]
+    if set(gold) - set(keys):
+        raise ValueError("UNKNOWN_HOLDOUT_IMAGE")
+    known = set(result.get("known_images", []))
+
+    def count(items):
+        scored = [k for k in items if gold.get(k) and k not in known]
+        answers = [[c["char"] for c in result["candidates"].get(k, [])] for k in scored]
+        return {"total": len(items), "known": sum(k in known for k in items),
+                "unlabelled": sum(not gold.get(k) and k not in known for k in items),
+                "scored": len(scored), "no_candidate": sum(not a for a in answers),
+                "top1": sum(gold[k] in a[:1] for k, a in zip(scored, answers)),
+                "top3": sum(gold[k] in a[:3] for k, a in zip(scored, answers))}
+
+    return {"occurrences": count(keys), "unique_sha256": count(list(dict.fromkeys(keys)))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--font", type=Path, action="append", default=[])
     parser.add_argument("--reference", type=Path, action="append", default=[],
                         help="Locally reviewed glyphs.json to use for suggestions")
+    parser.add_argument("--library", type=Path, help="Local confirmed glyph SQLite file")
+    parser.add_argument("--book-id", help="Formal book ID if the report has no catalog.json ancestor")
+    parser.add_argument("--holdout", action="store_true",
+                        help="Require unlabelled inputs, omit known pixels and disable ad hoc references")
+    parser.add_argument("--score-map", type=Path,
+                        help="Held-out SHA-256 labels for scoring only, read after prediction")
     parser.add_argument("--corpus", type=Path, action="append", default=[],
                         help="Plain text or term list. Use matching neighbours to rank visually plausible candidates.")
     parser.add_argument("--with-review", action="store_true",
                         help="Refresh the adjacent glyph-review.html with suggested characters")
     args = parser.parse_args()
+    if args.score_map and not args.holdout:
+        parser.error("--score-map requires --holdout")
     corpus = "\n".join(p.read_text(encoding="utf-8-sig") for p in args.corpus)
-    result = review(args.report, args.font, args.reference, corpus=corpus)
+    result = review(args.report, args.font, args.reference, corpus=corpus,
+                    library_db=args.library, book_id=args.book_id, holdout=args.holdout)
+    if args.score_map:
+        result["metrics"] = score_holdout(args.report, result, args.score_map)
     if args.with_review:
         rows = json.loads(args.report.read_text(encoding="utf-8"))["occurrences"]
         result["review"] = str(write_review(args.report.parent, rows, result["candidates"],
