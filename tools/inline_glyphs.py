@@ -16,7 +16,10 @@ def is_han(char: str) -> bool:
                 ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))))
 
 
-def read_map(path: Path | None) -> dict:
+PRESERVE_LABELS = {"diagram": "示意图", "variant": "异体原图", "uncertain": "待考字图"}
+
+
+def _read_labels(path, valid):
     if path is None:
         return {}
 
@@ -25,7 +28,7 @@ def read_map(path: Path | None) -> dict:
         for key, char in entries:
             key = key.lower()
             if (not re.fullmatch(r"[0-9a-f]{64}", key) or key in mapping
-                    or (char is not None and not is_han(char))):
+                    or not valid(char)):
                 raise ValueError("INVALID_GLYPH_MAP_ENTRY")
             mapping[key] = char
         return mapping
@@ -34,6 +37,17 @@ def read_map(path: Path | None) -> dict:
     if not isinstance(mapping, dict):
         raise ValueError("INVALID_GLYPH_MAP")
     return mapping
+
+
+def read_map(path: Path | None) -> dict:
+    return _read_labels(path, lambda c: c is None or is_han(c))
+
+
+def read_preserve(path: Path | None, mapping: dict) -> dict:
+    labels = _read_labels(path, lambda s: isinstance(s, str) and s in PRESERVE_LABELS)
+    if any(mapping.get(key) for key in labels):
+        raise ValueError("GLYPH_PRESERVE_CONFLICT")
+    return labels
 
 
 def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
@@ -68,7 +82,8 @@ def inline_candidate(attrs: dict, **kwargs) -> bool:
 
 
 class GlyphIndex:
-    def __init__(self, mapping: dict):
+    def __init__(self, mapping: dict, preserve=None):
+        self.preserve = preserve or {}
         self.mapping = mapping
         self.rows = []
         self.labels = {}
@@ -96,7 +111,13 @@ class GlyphIndex:
             mapped = self.mapping.get(key)
             if mapped:
                 labels.add(mapped)
-            if len(labels) == 1:
+            if key in self.preserve:
+                row.update(character=None, evidence="preserved", preserve=self.preserve[key],
+                           preserve_label=PRESERVE_LABELS[self.preserve[key]])
+                if self.preserve[key] == "uncertain":
+                    pending += 1
+                    unresolved[key] = None
+            elif len(labels) == 1:
                 char = next(iter(labels))
                 row.update(character=char, codepoint=f"U+{ord(char):04X}",
                            evidence="map" if mapped else "alt")
@@ -105,7 +126,9 @@ class GlyphIndex:
                 unresolved[key] = None
                 row.update(character=None, evidence="conflict" if labels else "unknown")
         summary = {"total": len(self.rows), "unique": len(self.labels),
-                   "resolved": len(self.rows) - pending, "pending": pending,
+                   "resolved": sum(bool(r["character"]) for r in self.rows),
+                   "preserved": dict(Counter(r["preserve"] for r in self.rows if "preserve" in r)),
+                   "pending": pending,
                    "review_required": bool(pending)}
         summary["detected_by"] = dict(Counter(r["detected_by"] for r in self.rows))
         summary["possible_compounds"] = sum(r["possible_compound"] for r in self.rows)
@@ -125,6 +148,8 @@ class GlyphIndex:
 def render_part(part: str | dict) -> str:
     if isinstance(part, str):
         return part
+    if part.get("preserve"):
+        return f'![{part["preserve_label"]} {part["id"]:04d}]({part["image"]})'
     return part["character"] or f'![待核字图 {part["id"]:04d}]({part["image"]})'
 
 

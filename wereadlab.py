@@ -31,7 +31,7 @@ from tools.catalog_snapshot import fetch_catalog, save_catalog
 from tools.checkpoint_queue import init_queue, inspect_queue
 from tools.chapter_worker import run_chapter_worker
 from tools.queue_batches import run_batches
-from tools.inline_glyphs import GlyphIndex, glyph_context, inline_candidate, read_map, render_part
+from tools.inline_glyphs import GlyphIndex, glyph_context, inline_candidate, read_map, read_preserve, render_part
 from tools.book_assembly import assemble_book
 from tools.source_parity_audit import audit_live as audit_source_parity, parse_checks as parse_source_checks
 
@@ -409,8 +409,9 @@ class MarkdownWriter(HTMLParser):
 
 
 def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = False,
-                       glyph_map: Path | None = None) -> dict:
-    glyphs = GlyphIndex(read_map(glyph_map))
+                       glyph_map: Path | None = None, glyph_preserve: Path | None = None) -> dict:
+    labels = read_map(glyph_map)
+    glyphs = GlyphIndex(labels, read_preserve(glyph_preserve, labels))
     directory.mkdir(parents=True, exist_ok=True)
     output_md = directory / "fulltext.md"
     fragments = []
@@ -462,7 +463,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     if include_text:
         txt = directory / "fulltext.txt"
         plain = re.sub(r"(?m)^#{1,6} ", "", text)
-        plain = re.sub(r"!(\[待核字图 \d+\])\([^)]+\)", r"\1", plain)
+        plain = re.sub(r"!(\[(?:待核字图|示意图|异体原图|待考字图) \d+\])\([^)]+\)", r"\1", plain)
         txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", plain), encoding="utf-8")
         produced["txt"] = str(txt)
     return produced
@@ -663,6 +664,8 @@ def main(argv: list[str] | None = None) -> int:
                                help="核实重复标题、恢复分级目录和字图替代文字，写到 final/reading")
     book_assemble.add_argument("--glyph-map", type=Path,
                                help="阅读版 EPUB 和 MD/TXT 字图映射 JSON，默认读取本书目录下的 glyph-map.json")
+    book_assemble.add_argument("--glyph-preserve", type=Path,
+                               help="按哈希保留示意图、异体或待考原图，默认读取本书的 glyph-preserve.json")
     book_assemble.add_argument("--max-assets", type=int, default=4000)
     book_assemble.add_argument("--format", action="append", choices=["epub","pdf","md","txt"])
     book_assemble.add_argument("--json", action="store_true")
@@ -799,6 +802,10 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 default_map = db.with_name("glyph-map.json")
                 mapping = args.glyph_map or (default_map if default_map.is_file() else None)
+                default_keep = db.with_name("glyph-preserve.json")
+                keep = args.glyph_preserve or (default_keep if default_keep.is_file() else None)
+                if keep:
+                    read_preserve(keep, read_map(mapping))
                 data = result(**assemble_book(
                     db_path=db, catalog_path=db.with_name("catalog.json"),
                     output=target, inspector=inspect_epub, max_total_assets=args.max_assets,
@@ -810,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
                     if "md" in formats or "txt" in formats:
                         converted = markdown_from_epub(
                             target, target.with_suffix(""), include_text="txt" in formats,
-                            glyph_map=mapping,
+                            glyph_map=mapping, glyph_preserve=keep,
                         )
                         data["glyphs"] = converted["glyphs"]
                         data["markdown_images"] = {k: converted[k] for k in

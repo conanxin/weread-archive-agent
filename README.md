@@ -58,6 +58,26 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 
 检查报告中的 glyphs.pending 和 glyphs.review_required，并在阅读器中复核字形。所有书目、映射、原图与核对结果留在本地。
 
+### 用上下文和已核样例复查候选
+
+每种字体分别检索、对齐笔画，保留各自的短名单，再合并同一汉字。字库文件内容相同只算一次。多字体一致只作小幅加权，避免压低仅见于扩展字库的字。核对页显示候选的码位、支持字体数、参考图和上下文依据。分数用于排序，不能当作正确率。
+
+~~~powershell
+$glyphs = "$edition/book/glyphs.json"
+$fonts = "simsun.ttc","simsunb.ttf","mingliub.ttc","SimsunExtG.ttf","simkai.ttf","simhei.ttf","NotoSansSC-VF.ttf"
+$fontArgs = foreach ($f in $fonts) {
+    $path = Join-Path "$env:WINDIR/Fonts" $f
+    if (Test-Path $path) { "--font"; $path }
+}
+python -m tools.glyph_candidates --report $glyphs @fontArgs --corpus "$edition/book/fulltext.txt" --with-review
+~~~
+
+- 可多次传入 `--corpus` 指定本地纯文本或词表。程序读取 `glyph-context.json`，在语料里查找空位两侧的连续文字。不同文字同时吻合时不加分。相邻标点、注解和其他空位会截断匹配。语料单独命中的字不会进入候选。
+- 加 `--reference "另一本书/final/reading/book/glyphs.json"` 复用经映射确认的图。保留原目录的图片文件。程序核对字节哈希，跳过相互矛盾的标注。参考图只影响候选，核对后再用映射组装。同一本书做留一验证时，按图片哈希排除同图的全部副本。
+- 多字图和“呈某种形状”引号中的疑似图形单独复核。无可信结果时允许候选为空。即使多个字体一致，引用的异体字也要比对偏旁和原文。程序不会把猜测直接填进核对框。
+- 想固定保留某张图时，在书目目录的 `glyph-preserve.json` 用原图 SHA-256 作键，值填 `diagram`（示意图）、`variant`（已辨读的特殊写法）或 `uncertain`（待考）。也可显式传 `book assemble --glyph-preserve 文件名`。不要同时为同一哈希指定汉字和保留原图。确认新字后先移除对应保留项。
+- Markdown 保留这些原图，TXT 输出带类别及序号的标记。报告的 `resolved` 只统计已转写处数，`preserved` 逐类统计。待考项同时计入 `pending`。阅读版 EPUB 保留所有图片，只给已核单字补充缺失的替代文字。
+
 ### 按 EPUB 原图核对 PDF
 
 ~~~powershell
