@@ -564,6 +564,42 @@ _SPLIT = re.compile(_PREFIX + r'(?P<group><div\b[^>]*>.*?</div>)', re.S)
 _PLATE = re.compile(_PREFIX + r'(?P<plate><p\b[^>]*>.*?</p>\s*<h1\b[^>]*>[^<]+</h1>)', re.S)
 
 
+def split_plate(nodes, title):
+    """Recognize picture / main title / picture / subtitle, preserving original nodes."""
+    if len(nodes) < 4 or not title:
+        return False
+    parts = nodes[:4]
+    tags = [n.tag.rsplit("}", 1)[-1] for n in parts]
+    classes = [set(n.get("class", "").split()) for n in parts]
+    if tags != ["p", "h1", "p", "h1"] or classes != [
+            {"bleed-pic"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}, {"title"}]:
+        return False
+    if any((n.tail or "").strip() for n in parts[:3]):
+        return False
+    for plate in parts[::2]:
+        if (not len(plate) or "".join(plate.itertext()).strip()
+                or any(n.tag.rsplit("}", 1)[-1] != "img" or len(n)
+                       or not n.get("src", "").strip() for n in plate)):
+            return False
+    lines = parts[1::2]
+    return (all(not len(n) and (n.text or "").strip() for n in lines)
+            and "".join("".join(n.text for n in lines).split()) == "".join(title.split()))
+
+
+def leading_split_plate(markup, title, *, generated=False):
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(markup)
+    except ET.ParseError:
+        return False
+    body = root if root.tag.rsplit("}", 1)[-1] == "body" else root.find("{*}body")
+    if body is None or (body.text or "").strip():
+        return False
+    if generated and (not len(body) or (body[0].tail or "").strip()):
+        return False
+    return split_plate(body[int(generated):], title)
+
+
 def plate_heading(match, title):
     """Check an image-only divider without serializing or moving source nodes."""
     import xml.etree.ElementTree as ET
@@ -582,7 +618,7 @@ def plate_heading(match, title):
             and normalize_heading(match["generated"]) == title)
 
 
-def leading_group_size(markup, title):
+def leading_group_size(markup, title, glyphs=None):
     """Only merge TOC labels for a proven leading group; never merge body nodes."""
     import xml.etree.ElementTree as ET
     m = re.search(r'<body\b[^>]*>\s*(<div\b[^>]*>.*?</div>)', markup, re.S)
@@ -592,9 +628,7 @@ def leading_group_size(markup, title):
         group = ET.fromstring(m[1])
     except ET.ParseError:
         return 0
-    if (container_role(group) == "heading"
-            and all(not len(line) and (line.text or "").strip() for line in group)
-            and "".join("".join(group.itertext()).split()) == "".join(title.split())):
+    if group_verdict(group, normalize_heading(title), glyphs) == "exact":
         return len(group)
     return 0
 
@@ -617,6 +651,7 @@ def container_role(group):
         return "mixed"
     layout = [(tag(n), frozenset(n.get("class", "").split())) for n in group]
     patterns = [
+        [("h2", {"fourthTitle", "title-l"}), ("h2", {"secondTitle"})],
         [("h2", {"fourthTitle", "title-l"}), ("h2", {"secondTitle"}), ("h2", {"title"})],
         [("h2", {"fourthTitle", "title-l"}), ("h2", {"secondTitle", "sigil_not_in_toc"})],
         [("h2", {"secondTitle"})], [("h1", {"secondTitle"})],
@@ -624,19 +659,14 @@ def container_role(group):
     return "heading" if layout in patterns else "unknown"
 
 
-def split_heading(xhtml, match, title, glyphs):
-    import xml.etree.ElementTree as ET
+def group_verdict(group, target, glyphs):
+    """Use the same evidence for prefix removal and the navigation label."""
     from tools.inline_glyphs import is_han
 
-    try:
-        group = ET.fromstring(match["group"])
-    except ET.ParseError:
-        return xhtml, "invalid_group"
     if container_role(group) != "heading":
-        return xhtml, "preserved_content"
-    target = normalize_heading(title)
-    if not target or normalize_heading(match["generated"]) != target:
-        return xhtml, "catalog_title_mismatch"
+        return "preserved_content"
+    if not target:
+        return "catalog_title_mismatch"
     parts = []
     for line in group:
         part = line.text or ""
@@ -644,14 +674,30 @@ def split_heading(xhtml, match, title, glyphs):
             char = (glyphs or {}).get(img.get("src"))
             if (img.tag != "img" or img.get("class") != "s-pic" or len(img)
                     or not char or not is_han(char) or img.get("alt", "").strip() not in ("", char)):
-                return xhtml, "unverified_inline"
+                return "unverified_inline"
             part += char + (img.tail or "")
         if not part.strip():
-            return xhtml, "empty_line"
+            return "empty_line"
         parts.append(part)
     projected = "".join("".join(parts).split())
     if projected != target and "".join(_COMPONENTS.get(c, c) for c in projected) != target:
+        return "catalog_title_mismatch"
+    return "exact"
+
+
+def split_heading(xhtml, match, title, glyphs):
+    import xml.etree.ElementTree as ET
+
+    try:
+        group = ET.fromstring(match["group"])
+    except ET.ParseError:
+        return xhtml, "invalid_group"
+    target = normalize_heading(title)
+    if normalize_heading(match["generated"]) != target:
         return xhtml, "catalog_title_mismatch"
+    verdict = group_verdict(group, target, glyphs)
+    if verdict != "exact":
+        return xhtml, verdict
     a, b = match.span("generated")
     return _remove_generated_heading(xhtml, start=a, end=b), "exact"
 
@@ -665,7 +711,10 @@ def reading_heading(xhtml: str, *, catalog_title: str, glyphs=None) -> tuple[str
     start = bodies[0].start()
     wrapped = _PLATE.match(xhtml, start)
     if wrapped:
-        if plate_heading(wrapped, normalize_heading(catalog_title)):
+        target = normalize_heading(catalog_title)
+        if (plate_heading(wrapped, target)
+                or (normalize_heading(wrapped["generated"]) == target
+                    and leading_split_plate(xhtml, target, generated=True))):
             a, b = wrapped.span("generated")
             return _remove_generated_heading(xhtml, start=a, end=b), "exact"
         return xhtml, "unproven_plate"

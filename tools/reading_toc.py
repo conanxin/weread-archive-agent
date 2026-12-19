@@ -92,14 +92,16 @@ class ReadingTOC:
         self.links.append((len(self.stack), label, href))
         self.depth = max(self.depth, len(self.stack))
 
-    def add(self, ordinal, text, title):
+    def add(self, ordinal, text, title, *, glyphs=None):
         doc = f"text/chapter_{ordinal:04d}.xhtml"
         scanner = Headings(text)
         edits = []
         rows = scanner.rows
-        from tools.heading_rules import leading_group_size
-        count = leading_group_size(text, title)
-        if count and rows and not scanner.duplicates and key("".join(r[3] for r in rows[:count])) == key(title):
+        from tools.heading_rules import leading_group_size, leading_split_plate
+        count = leading_group_size(text, title, glyphs)
+        if not count and len(rows) >= 2 and rows[0][0] == rows[1][0] == 1 and leading_split_plate(text, title):
+            count = 2
+        if count and len(rows) >= count and not scanner.duplicates:
             # A standalone title in a border is a chapter, not the previous plate's last entry.
             rank = 1 if count == 1 else rows[0][0]
             rows = [(rank, *rows[0][1:3], title), *rows[count:]]

@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+import itertools
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -11,9 +12,9 @@ from zipfile import ZipFile
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.cached_source_parity import local_member, visible_text as norm
 from tools.chapter_bodies import verify_checkpoint
-from tools.heading_rules import container_role, heading_glyphs, reading_heading
+from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
 from tools.image_refs import is_image, reference
-from tools.inline_glyphs import read_map
+from tools.inline_glyphs import PRESERVE_LABELS, inline_candidate, is_han, read_map, read_preserve
 
 
 def documents(z):
@@ -44,7 +45,7 @@ class Chapter:
     book_title: str = ""
 
 
-def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False):
+def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None, preserve=None):
     """Independent DOM traversal. Keep image anchors in the text comparison."""
     part = Chapter(ordinal)
     plain, md, txt = [], [], []
@@ -55,7 +56,15 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False):
             md.append(s)
             txt.append(s)
 
-    def visit(node):
+    def visit(node, plate=False, paragraph=False):
+        classes = set(node.get("class", "").lower().split())
+        if node.tag in ("div", "p", "figure", "figcaption"):
+            if node.tag == "figcaption" or classes & {"imgdescript", "imgtitle", "caption"}:
+                plate = False
+            elif node.tag == "figure" or classes & {"qrbodypic", "bodypic", "plate"}:
+                plate = True
+        if node.tag == "p":
+            paragraph = bool("".join(node.itertext()).strip())
         if node.tag in ("script", "style", "noscript"):
             return
         if "data-wr-body" in node.attrib:
@@ -72,15 +81,27 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False):
                 ext = Path(target).suffix.lower()
                 assets.setdefault(key, (raw, f"{len(assets):04d}{ext}"))
                 char = labels.get(key)
+                marker = ""
+                if not indexed and glyph_ids is not None and inline_candidate(
+                        attrs, inside_text=paragraph, plate=plate, header=raw):
+                    # Number every occurrence across chapters, including resolved glyphs.
+                    index = next(glyph_ids)
+                    alt = (attrs.get("alt") or "").strip()
+                    keep = (preserve or {}).get(key)
+                    if keep:
+                        char = None
+                    elif is_han(alt):
+                        char = alt if not char or char == alt else None
+                    marker = f"[{PRESERVE_LABELS.get(keep, '待核字图')} {index:04d}]"
                 md.append(f"@{key}@" if indexed or not char else char)
-                txt.append(char or ("〔图 " + assets[key][1] + "〕" if indexed else ""))
+                txt.append(char or ("〔图 " + assets[key][1] + "〕" if indexed else marker))
             return
         if node.tag == "li" and not indexed:
             md.append("- ")
             txt.append("- ")
         add(node.text)
         for child in node:
-            visit(child)
+            visit(child, plate, paragraph)
             add(child.tail)
 
     visit(body)
@@ -88,12 +109,15 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False):
     return part
 
 
-def reference_book(directory, cover=None, glyph_map=None):
+def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
     from wereadlab import inspect_epub
     rows, catalog = _read_validated_sources(directory / "chapters.sqlite",
                                              directory / "catalog.json", inspect_epub)
     default = directory / "glyph-map.json"
     labels = read_map(glyph_map or (default if default.is_file() else None))
+    glyph_ids = itertools.count(1)
+    default_keep = directory / "glyph-preserve.json"
+    preserve = read_preserve(glyph_preserve or (default_keep if default_keep.is_file() else None), labels)
     chapters, assets, roles = [], {}, Counter()
     stats = Counter()
     if cover:
@@ -131,9 +155,11 @@ def reference_book(directory, cover=None, glyph_map=None):
                 original.text = (original.text or "") + (first.tail or "")
                 original.remove(first)
                 stats["generated_titles"] += 1
-            item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover))
+            item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
+                           glyph_ids=glyph_ids, preserve=preserve)
             if (cover and len(original) >= 2 and original[0].get("class") == "bleed-pic"
-                    and original[1].tag == "h1" and reason == "exact"):
+                    and original[1].tag == "h1" and reason == "exact"
+                    and not split_plate(original, row["chapter_title"])):
                 # The indexed Markdown/TXT edition prints its heading above the plate.
                 title = original[1]
                 original.remove(title)
@@ -228,8 +254,8 @@ def check_pdf(path, chapters, assets):
         return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"])
 
 
-def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None):
-    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map)
+def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None, glyph_preserve=None):
+    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map, glyph_preserve)
     chapters[0].book_title = norm(title)
     checks = {}
     for name, path in (("epub", epub), ("md", md), ("txt", txt), ("pdf", pdf)):

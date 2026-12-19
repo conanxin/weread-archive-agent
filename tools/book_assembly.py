@@ -367,7 +367,7 @@ def assemble_book(
                 report["headings"][reason].append(item["ordinal"])
             else:
                 report["headings"]["kept"].append({"ordinal": item["ordinal"], "reason": reason})
-            text = toc.add(item["ordinal"], text, item["chapter_title"])
+            text = toc.add(item["ordinal"], text, item["chapter_title"], glyphs=glyphs)
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
     if len(media) > max_total_assets:

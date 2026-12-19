@@ -114,9 +114,21 @@ python wereadlab.py reader-audit --book-dir $book --ordinals 2 10 12 --live --js
 
 当原始正文、本地正文、在线图文版三者一致，且恰好等于目录标题加在线纯文本时，title_difference 区分 TXT_OMITS_TITLE（仍有正文）和 TXT_EMPTY_TITLE_PAGE（只剩标题，纯文本为空）。比较保留标点。阅读版从图文版生成 TXT，在线差异只用于复核，不覆盖正文。单章 OCR 维持 SCREEN_REVIEW，批量检查在不存在更严重差异时归为 TXT_VARIANT。旧的纯文本冲突记录首次重跑会更新分类，其余有效断点沿用。
 
+### 本地跨书回归
+
+先用当前工具在各书的独立副本中组装阅读版 EPUB、Markdown 和 TXT，再从项目根目录运行：
+
+```sh
+python -m tools.cross_book_regression BOOK_DIR_1 BOOK_DIR_2
+```
+
+可追加更多书目录。命令只读各目录下的缓存和 final/reading 成品，要求至少两个不同的 reader_id。分别核对缓存与 EPUB 的正文、图片次序和图前字符数，并检查三种格式。图前字符数独立于 HTML 解析器的列号，换行、标签长度和图片路径不应改变它。普通 TXT 的编号占位与带图索引版的文件名分开核验，后者与 PDF 请另用 format-audit 指定文件检查。
+
+报告用序号标识每本书。任一本失败或书号重复时仍检查后续书，最后返回 2，全部通过返回 0。结果仅说明本地缓存与成品的对应关系，未检查在线源是否缺段。
+
 ### 分行标题、跨页图片与页脚
 
-夹图时只认可 bleed-pic 纯图片段后接 firstTitle 的结构，保留所有原图和锚点。已验证的分行标题在导航中合成一项，指向首行，正文保留分行。独立标题组单列。标题容器夹有段落、图注或未知元素时保留工具标题。
+阅读版支持 bleed-pic 纯图片段后接 firstTitle，也支持「图、主标题、图、副标题」和两行 H2（fourthTitle title-l 与 secondTitle）。后两种需命中指定样式且合题与目录一致，才移除工具补出的重复标题。保留所有原图和锚点。已验证的分行标题在导航中合成一项，指向首行，正文保留分行。独立标题组单列。标题容器夹有段落、图注或未知元素时保留工具标题。
 
 Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。markdown_images 中 images 是独立文件数，image_references 是总引用数，repeated_references 是成功解析的复用次数。缓存对照还检查图前去空白字符数，位置变化报告 IMAGE_ANCHOR_MISMATCH。此项不能证明屏幕上的几何位置一致。
 

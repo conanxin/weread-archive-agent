@@ -35,7 +35,9 @@ class BodyReader(HTMLParser):
         self.body_depth = 0
         self.skip_depth = 0
         self.chunks: list[str] = []
-        self.offset = 0
+        # HTMLParser.offset tracks the raw column and is reset by newlines.
+        self.body_char_count = 0
+        self.counted_chunks = 0
         self.images: list[dict[str, str | int]] = []
 
     def handle_starttag(self, tag, attributes):
@@ -46,8 +48,11 @@ class BodyReader(HTMLParser):
             self.skip_depth += 1
         if self.body_depth and not self.skip_depth and is_image(tag):
             attrs = dict(attributes)
+            # Normalize a whole text run, even if feed() or inline tags split it.
+            self.body_char_count += len(visible_text("".join(self.chunks[self.counted_chunks:])))
+            self.counted_chunks = len(self.chunks)
             self.images.append({
-                "offset": self.offset,
+                "offset": self.body_char_count,
                 "src": reference(attrs),
                 "alt": attrs.get("alt") or "",
             })
@@ -61,7 +66,6 @@ class BodyReader(HTMLParser):
     def handle_data(self, value):
         if self.body_depth and not self.skip_depth:
             self.chunks.append(value)
-            self.offset += len(visible_text(value))
 
 
 def visible_text(value: str) -> str:

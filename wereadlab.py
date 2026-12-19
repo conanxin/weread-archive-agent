@@ -748,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
     reader.add_argument("--json", action="store_true")
     audit_cmd = sub.add_parser("format-audit", help="对照冻结章节独立检查各阅读版文件")
     audit_cmd.add_argument("--book-dir", required=True, type=Path)
-    for option in ("epub", "pdf", "md", "txt", "glyph-map", "cover"):
+    for option in ("epub", "pdf", "md", "txt", "glyph-map", "glyph-preserve", "cover"):
         audit_cmd.add_argument("--" + option, type=Path)
     audit_cmd.add_argument("--json", action="store_true")
     layout = sub.add_parser("pdf-layout", help="检查分页残留与页脚，可对照 EPUB 正文")
@@ -789,7 +789,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("format-audit 至少指定一种格式")
         try:
             data = result(**audit(args.book_dir, epub=args.epub, md=args.md, txt=args.txt,
-                                  pdf=args.pdf, cover=args.cover, glyph_map=args.glyph_map))
+                                  pdf=args.pdf, cover=args.cover, glyph_map=args.glyph_map,
+                                  glyph_preserve=args.glyph_preserve))
         except Exception as exc:
             data = result("FORMAT_SOURCE_ERROR", error_code=type(exc).__name__)
     elif args.command == "pdf-layout":
@@ -926,7 +927,7 @@ def main(argv: list[str] | None = None) -> int:
                                 failures.append("PDF_CONVERSION_FAILED")
                     if args.reading_edition:
                         from tools.format_audit import audit
-                        checks = audit(db.parent, glyph_map=mapping,
+                        checks = audit(db.parent, glyph_map=mapping, glyph_preserve=keep,
                                        **{k: Path(v) for k, v in artifacts.items()})
                         data["format_audit"] = checks
                         if checks["status"] != "FORMAT_AUDIT_PASS":
