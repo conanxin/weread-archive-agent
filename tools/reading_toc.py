@@ -97,6 +97,12 @@ class ReadingTOC:
         scanner = Headings(text)
         edits = []
         rows = scanner.rows
+        from tools.heading_rules import leading_group_size
+        count = leading_group_size(text, title)
+        if count and rows and not scanner.duplicates and key("".join(r[3] for r in rows[:count])) == key(title):
+            # A standalone title in a border is a chapter, not the previous plate's last entry.
+            rank = 1 if count == 1 else rows[0][0]
+            rows = [(rank, *rows[0][1:3], title), *rows[count:]]
         if (not rows or not rows[0][3] or key(rows[0][3]) != key(title)
                 or any(row[2] in scanner.duplicates for row in rows)):
             self._append(1, title, doc)

@@ -28,7 +28,7 @@ python -m tools.cached_source_parity --book-dir "$book" --compiled "$edition/boo
 python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
 ~~~
 
-默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性、紧邻来源标题且三方文字一致的工具 H1。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性且与目录和原书标题三方一致的工具 H1。中间仅允许已识别的纯图扉页结构。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
 
 ### 目录和多份正文
 
@@ -109,10 +109,16 @@ python wereadlab.py reader-audit --book-dir $book --ordinals 2 10 12 --live --js
 
 1. 先检查目录快照、队列身份和已保存章节的 SHA-256。用 Playwright 读取网页版可见目录，按唯一标题和顺序定位各章，并核对章内目录项。标题歧义、登录失效、目录变化或请求失败时保留已检查结果，返回 `READER_INCONCLUSIVE`。按目录层级展开不全或标题变体可能需要人工复查。
 2. 独立请求在线 TXT，绕开 EPUB 的正文合并和写入，分别与原始 partial EPUB、修图后章节比较。使用 NFC 并去除空白，保留标点。first_difference 是从 1 开始的首个不同字符位置，span 给出扣除相同前后缀后的差异区间长度。
-3. 比较在线资源包与本地章节实际引用的图片内容摘要集合。unused_online 表示未被引用的在线资源，可能包含注释图标或装饰图。此检查不证明重复次数、图序或版面一致。多段或 TXT 差异触发在线图文版复查，核对段落边界、字数摘要和图序。rich 属于原通道复查，不能替代独立证据。
+3. 比较在线资源包与本地章节实际引用的图片内容摘要集合。unused_online 表示未被引用的在线资源，可能包含注释图标或装饰图。另按原始正文检查非注释图片次数与同一地址的重复引用，consistent_references 标记次数或重复映射是否一致。多段、重复图片或 TXT 差异触发在线图文版复查，核对段落边界、字数摘要和图序。rich 属于原通道复查，不能替代独立证据。
 4. 只有 `READER_MATCH_FOR_CHECKED` 返回成功，范围仅限所选章节。出现 `READER_REVIEW` 时查看两份文字差异、章内目录缺项和图片差集。在线 TXT 可能省去标题、注释或整个首段，切勿据此自动删改。纯图无字、采用 TXT 补采的章节也需复核。浏览器检查覆盖目录，正文来自平台的另一种表示，两条通道共同缺失的内容及图片内文字仍需对照实际阅读页。
 
+当原始正文、本地正文、在线图文版三者一致，且恰好等于目录标题加在线纯文本时，title_difference 区分 TXT_OMITS_TITLE（仍有正文）和 TXT_EMPTY_TITLE_PAGE（只剩标题，纯文本为空）。比较保留标点。阅读版从图文版生成 TXT，在线差异只用于复核，不覆盖正文。单章 OCR 维持 SCREEN_REVIEW，批量检查在不存在更严重差异时归为 TXT_VARIANT。旧的纯文本冲突记录首次重跑会更新分类，其余有效断点沿用。
+
 ### 分行标题、跨页图片与页脚
+
+夹图时只认可 bleed-pic 纯图片段后接 firstTitle 的结构，保留所有原图和锚点。已验证的分行标题在导航中合成一项，指向首行，正文保留分行。独立标题组单列。标题容器夹有段落、图注或未知元素时保留工具标题。
+
+Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。markdown_images 中 images 是独立文件数，image_references 是总引用数，repeated_references 是成功解析的复用次数。缓存对照还检查图前去空白字符数，位置变化报告 IMAGE_ANCHOR_MISMATCH。此项不能证明屏幕上的几何位置一致。
 
 阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 --glyph-map。旧版标题策略不变。
 

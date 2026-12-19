@@ -8,7 +8,8 @@ from tools.reader_audit import align, audit_reader, cached_images, compare, insp
 
 def inspect(text="甲乙", raw="甲乙", local="甲乙", anchors=(), assets=(), linked=()):
     def markup(s):
-        return f"<html><body><h1>标题</h1><p>{s}</p></body></html>"
+        refs = "".join(f'<img src="{key}.jpg"/>' for key in linked)
+        return f"<html><body><h1>标题</h1><p>{s}</p>{refs}</body></html>"
     return inspect_entry(f"<html><body><p>{text}</p></body></html>",
                          markup(raw), markup(local), anchors, assets, linked)
 

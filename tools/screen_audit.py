@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from tools.catalog_snapshot import load_provider
 from tools.chapter_worker import _online_chapter_map
-from tools.reader_audit import checked_book
+from tools.reader_audit import checked_book, title_gap
 from tools.source_parity_audit import _chapter_xhtml, normalized_body
 
 
@@ -301,6 +301,9 @@ def audit(root, cookie, script, revision, ordinal, limit=60):
                    "txt": "".join(plain.itertext()), "rich": normalized_body(online("epub"))}
         stage = "ALIGNMENT"
         report.update(compare_screens(lines, sources))
+        gap = title_gap(entry["title"], sources["txt"], sources["raw"], sources["local"], sources["rich"])
+        if gap:
+            report.update(title_difference=gap, aligned=False)
         weak = [s["screen"] for s in report["screens"] if s["body_tokens"] < 8]
         report["weak_screens"] = weak
         report["picture_tokens"] = sum(s["picture_tokens"] for s in report["screens"])

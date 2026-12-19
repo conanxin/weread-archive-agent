@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from tools import screen_audit as optical
 from tools.catalog_snapshot import load_provider
 from tools.chapter_worker import _online_chapter_map, file_sha256
-from tools.reader_audit import checked_book
+from tools.reader_audit import checked_book, title_gap
 from tools.source_parity_audit import _chapter_xhtml, normalized_body
 
 
@@ -127,7 +127,7 @@ def verdict(report):
     if min(min(v["source_ratio"], v["screen_ratio"]) for k, v in
            report["sources"].items() if k != "txt") < .97:
         return "LOW_ALIGNMENT"
-    if flags & {"TXT_SHORTER", "TXT_DIFFERENCE"}:
+    if flags & {"TXT_SHORTER", "TXT_DIFFERENCE", "TXT_OMITS_TITLE", "TXT_EMPTY_TITLE_PAGE"}:
         return "TXT_VARIANT"
     if flags:
         return "IMAGE_OR_SPARSE"
@@ -188,7 +188,9 @@ def classify(report, sources):
         reasons.append("LOCAL_REWRITE")
     if local != rich:
         reasons.append("RICH_CHANGE")
-    if rich != txt:
+    if report.get("title_difference"):
+        reasons.append(report["title_difference"])
+    elif rich != txt:
         reasons.append("TXT_SHORTER" if txt and rich.endswith(txt) else "TXT_DIFFERENCE")
     if any(s["body_tokens"] < 8 for s in report["screens"]):
         reasons.append("WEAK_SCREEN")
@@ -281,6 +283,9 @@ def run(root, cookie, script, revision, ordinals, folder, pause=0, refresh=False
                 write(dest, report)
 
             prior = None if refresh else read(dest, key)
+            # Revisit only old TXT conflicts, keeping unrelated and partial checkpoints.
+            if prior and not prior.get("title_checked") and set(prior.get("reasons", [])) & {"TXT_SHORTER", "TXT_DIFFERENCE"}:
+                prior = None
             if prior and valid(prior, n):
                 partial.unlink(missing_ok=True)
                 try:
@@ -316,6 +321,10 @@ def run(root, cookie, script, revision, ordinals, folder, pause=0, refresh=False
                 report = dict(key=key, ordinal=n, **geometry, **optical.compare_screens(lines, sources))
                 for gap in report["common_gaps"]:
                     gap["confidence"] = None
+                gap = title_gap(entry["title"], sources["txt"], sources["raw"], sources["local"], sources["rich"])
+                if gap:
+                    report.update(title_difference=gap, aligned=False)
+                report["title_checked"] = True
                 report["reasons"] = classify(report, sources)
                 report["spans"] = diagnose(lines, sources["local"])
                 report["category"] = verdict(report)

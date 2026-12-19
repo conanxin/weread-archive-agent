@@ -10,6 +10,7 @@ import argparse
 import asyncio
 from datetime import datetime, timezone
 import html
+from hashlib import sha256
 from html.parser import HTMLParser
 import http.cookiejar
 import json
@@ -307,7 +308,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
 
 class MarkdownWriter(HTMLParser):
     def __init__(self, document: str, names: set[str], image_map: dict[str, str],
-                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None):
+                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None, asset_names=None):
         super().__init__(convert_charrefs=True)
         self.parts: list[str | dict] = []
         self.ordinal = ordinal
@@ -323,6 +324,7 @@ class MarkdownWriter(HTMLParser):
         self.document = document
         self.names = names
         self.image_map = image_map
+        self.asset_names = asset_names
         self.missing_images: list[str] = []
         self.in_body = False
         self.skip_depth = 0
@@ -365,7 +367,15 @@ class MarkdownWriter(HTMLParser):
             if original is None or original not in self.names:
                 self.missing_images.append(src)
                 return
-            local = self.image_map.setdefault(original, f"images/{len(self.image_map)+1:04d}{Path(original).suffix or '.jpg'}")
+            if original not in self.image_map:
+                ext = Path(original).suffix or ".jpg"
+                if self.asset_names is None:
+                    local = f"images/{len(self.image_map)+1:04d}{ext}"
+                else:
+                    digest = sha256(self.read_image(original)).digest()
+                    local = self.asset_names.setdefault(digest, f"images/{len(self.asset_names)+1:04d}{ext}")
+                self.image_map[original] = local
+            local = self.image_map[original]
             header = self.prefix(original) if self.prefix and not self._plate() else b""
             explicit = inline_candidate(a, header=header, plate=self._plate())
             if self.glyphs is not None and inline_candidate(
@@ -417,6 +427,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     fragments = []
     reference_count = 0
     image_map: dict[str, str] = {}
+    asset_names = {}
     missing = []
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
@@ -436,7 +447,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             if document not in names:
                 continue
             writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
-                                    glyphs=glyphs, read_image=z.read, prefix=prefix)
+                                    glyphs=glyphs, read_image=z.read, prefix=prefix, asset_names=asset_names)
             markup = z.read(document).decode("utf-8-sig", errors="replace")
             writer.feed(markup)
             writer.close()
@@ -446,7 +457,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             reference_count += writer.image_index
             fragments.append(writer.parts)
             missing.extend(writer.missing_images)
-        for original, local in image_map.items():
+        for local, original in {v: k for k, v in image_map.items()}.items():
             dest = directory / local
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(z.read(original))
@@ -457,8 +468,9 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     rendered = ("".join(map(render_part, parts)).strip() for parts in fragments)
     text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(rendered)).strip() + "\n"
     output_md.write_text(text, encoding="utf-8")
-    produced = {"md": str(output_md), "images": len(image_map), "unresolved_images": missing, "glyphs": summary}
+    produced = {"md": str(output_md), "images": len(asset_names), "unresolved_images": missing, "glyphs": summary}
     produced["image_references"] = reference_count
+    produced["repeated_references"] = reference_count - len(missing) - len(asset_names)
     produced["non_glyph_references"] = reference_count - summary["total"]
     if include_text:
         txt = directory / "fulltext.txt"
@@ -889,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         data["glyphs"] = converted["glyphs"]
                         data["markdown_images"] = {k: converted[k] for k in
-                                                   ("images", "image_references", "non_glyph_references")}
+                                                   ("images", "image_references", "non_glyph_references", "repeated_references")}
                         if converted["image_references"] != data["validation"]["image_references"]:
                             failures.append("MARKDOWN_IMAGE_COUNT_MISMATCH")
                         artifacts.update({k:v for k,v in converted.items() if k in formats})

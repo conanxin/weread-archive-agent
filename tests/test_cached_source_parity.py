@@ -241,6 +241,15 @@ class CachedSourceParityTests(unittest.TestCase):
         report = verify_cached_source(book, compiled, inspector=app.inspect_epub)
         self.assertIn("IMAGE_ALT_MISMATCH", self.kinds(report))
 
+    def test_moved_image_with_unchanged_text_and_bytes(self):
+        book, compiled = self.build_case()
+        self.changed_member(compiled, lambda n: n.endswith("chapter_0001.xhtml"),
+                            lambda b: re.sub(rb"(<img\b[^>]*?/>)(<figcaption>.*?</figcaption>)",
+                                             rb"\2\1", b, count=1))
+        report = verify_cached_source(book, compiled, inspector=app.inspect_epub)
+        self.assertIn("IMAGE_ANCHOR_MISMATCH", self.kinds(report))
+        self.assertNotIn("BODY_TEXT_MISMATCH", self.kinds(report))
+
     def test_missing_image_reference_is_detected(self):
         book, compiled = self.build_case()
         self.changed_member(compiled, lambda n: n.endswith("chapter_0001.xhtml"),

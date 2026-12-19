@@ -559,19 +559,46 @@ def heading_glyphs(markup, archive, document, labels, paths=None):
     return result
 
 
-_WRAPPED = re.compile(
-    r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
-    r'(?:<div class="textborder">\s*<h1 class="secondTitle">(?P<plain>[^<]+)</h1>\s*</div>'
-    r'|<p class="bleed-pic">\s*<img\b[^>]*?/\s*>\s*</p>\s*'
-    r'<h1 class="firstTitle">(?P<plate>[^<]+)</h1>)'
-)
+_PREFIX = r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
+_SPLIT = re.compile(_PREFIX + r'(?P<group><div\b[^>]*>.*?</div>)', re.S)
+_PLATE = re.compile(_PREFIX + r'(?P<plate><p\b[^>]*>.*?</p>\s*<h1\b[^>]*>[^<]+</h1>)', re.S)
 
 
+def plate_heading(match, title):
+    """Check an image-only divider without serializing or moving source nodes."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring("<root>" + match["plate"] + "</root>")
+    except ET.ParseError:
+        return False
+    if len(root) != 2:
+        return False
+    plate, heading = root
+    return (plate.get("class") == "bleed-pic" and len(plate) > 0
+            and not "".join(plate.itertext()).strip() and not (plate.tail or "").strip()
+            and all(n.tag == "img" and not len(n) and n.get("src", "").strip() for n in plate)
+            and heading.get("class") == "firstTitle" and not len(heading)
+            and bool(title) and "".join((heading.text or "").split()) == title
+            and normalize_heading(match["generated"]) == title)
 
-_SPLIT = re.compile(
-    r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
-    r'(?P<group><div\s+class=["\x27](?:border|textborder)["\x27]\s*>.*?</div>)', re.S
-)
+
+def leading_group_size(markup, title):
+    """Only merge TOC labels for a proven leading group; never merge body nodes."""
+    import xml.etree.ElementTree as ET
+    m = re.search(r'<body\b[^>]*>\s*(<div\b[^>]*>.*?</div>)', markup, re.S)
+    if not m:
+        return 0
+    try:
+        group = ET.fromstring(m[1])
+    except ET.ParseError:
+        return 0
+    if (container_role(group) == "heading"
+            and all(not len(line) and (line.text or "").strip() for line in group)
+            and "".join("".join(group.itertext()).split()) == "".join(title.split())):
+        return len(group)
+    return 0
+
+
 # A catalogue may spell an unavailable character by its two components.
 # Never rewrite ordinary parentheses or infer a character from shape alone.
 _COMPONENTS = {"\U00026262": "（缶霝）"}
@@ -582,7 +609,7 @@ def container_role(group):
     def tag(n):
         return n.tag.rsplit("}", 1)[-1]
 
-    if not len(group) or (group.text or "").strip():
+    if group.get("class") not in {"border", "textborder"} or not len(group) or (group.text or "").strip():
         return "content"
     if any(tag(n) not in {"h1", "h2"} or (n.tail or "").strip() for n in group):
         return "content"
@@ -636,14 +663,12 @@ def reading_heading(xhtml: str, *, catalog_title: str, glyphs=None) -> tuple[str
     if len(bodies) != 1:
         return xhtml, "ambiguous_body"
     start = bodies[0].start()
-    wrapped = _WRAPPED.match(xhtml, start)
+    wrapped = _PLATE.match(xhtml, start)
     if wrapped:
-        target = normalize_heading(catalog_title)
-        source = wrapped["plain"] or wrapped["plate"]
-        if target and normalize_heading(wrapped["generated"]) == target == normalize_heading(source):
+        if plate_heading(wrapped, normalize_heading(catalog_title)):
             a, b = wrapped.span("generated")
             return _remove_generated_heading(xhtml, start=a, end=b), "exact"
-        return xhtml, "catalog_title_mismatch"
+        return xhtml, "unproven_plate"
     group = _SPLIT.match(xhtml, start)
     if group:
         return split_heading(xhtml, group, catalog_title, glyphs)

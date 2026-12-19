@@ -88,6 +88,14 @@ def cached_images(path, markup):
                 for ref in refs]
 
 
+def title_gap(title, plain, raw, local, rich):
+    """Classify a TXT omission without making it an exact match or editing the source."""
+    title, plain, raw, local, rich = map(compact, (title, plain, raw, local, rich))
+    if title and raw == local == rich == title + plain:
+        return "TXT_EMPTY_TITLE_PAGE" if not plain else "TXT_OMITS_TITLE"
+    return None
+
+
 def inspect_entry(source, raw, local, anchors, assets, linked):
     # Parse the online plain-text rendition separately from the EPUB pipeline.
     body = ET.fromstring(source).find("{*}body")
@@ -98,12 +106,21 @@ def inspect_entry(source, raw, local, anchors, assets, linked):
     first, last = compare(live, original), compare(live, saved)
     missing = ordered_missing(live, anchors)
     absent = ordered_missing(saved, anchors)
+    expected = [ref for part in BodyScan(raw).parts for ref in part["images"]
+                if not ref.lower().split("?")[0].endswith("note.png")]
+    # Each repeated source URL must keep pointing to the same bytes.
+    # Distinct URLs may legitimately resolve to identical bytes.
+    seen = {}
+    consistent = len(expected) == len(linked) and all(
+        seen.setdefault(ref, digest) == digest for ref, digest in zip(expected, linked))
     available = set(assets)
     used = set(linked)
     ok = (bool(live) and first["text_equal"] and last["text_equal"]
-          and not missing and not absent and available == used)
+          and not missing and not absent and available == used and consistent)
     return {"match": ok, "raw": first, "chapter": last, "anchors": len(anchors),
             "missing_online": missing, "missing_local": absent,
+            "consistent_references": consistent,
+            "raw_non_note_references": len(expected), "repeated_references": len(linked) - len(used),
             "online_unique_images": len(available), "linked_images": len(linked),
             "unused_online": len(available - used), "local_only": len(used - available)}
 
@@ -203,7 +220,8 @@ def audit_reader(root, cookie, requested, script, revision):
             stage = "ONLINE_IMAGES"
             detail = None
             plain = compact("".join(ET.fromstring(source).find("{*}body").itertext()))
-            if (not plain or plain != normalized_body(local, exported=True)
+            if (not plain or len(linked) != len(set(linked))
+                    or plain != normalized_body(local, exported=True)
                     or "data-wr-body=" in raw or "data-wr-body=" in local):
                 stage = "ONLINE_RICH"
                 mode = ["epub"]
@@ -218,8 +236,11 @@ def audit_reader(root, cookie, requested, script, revision):
             stage = "COMPARE"
             check = inspect_entry(source, raw, local, anchors[n-1],
                                   [sha256(a.data).digest() for a in images], linked)
-            if plain and normalized_body(local, exported=True) == compact(entry["title"]) + plain:
-                check["txt_omits_title"] = True
+            if detail and detail["raw"] and detail["chapter"]:
+                gap = title_gap(entry["title"], plain, normalized_body(raw, exported=True),
+                                normalized_body(local, exported=True), normalized_body(rich))
+                if gap:
+                    check.update(txt_omits_title=True, title_difference=gap, match=False)
             if detail:
                 check["rich"] = detail
                 if detail.get("txt_omits_note_chars"):

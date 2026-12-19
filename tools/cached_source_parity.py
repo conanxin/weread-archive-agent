@@ -35,7 +35,8 @@ class BodyReader(HTMLParser):
         self.body_depth = 0
         self.skip_depth = 0
         self.chunks: list[str] = []
-        self.images: list[dict[str, str]] = []
+        self.offset = 0
+        self.images: list[dict[str, str | int]] = []
 
     def handle_starttag(self, tag, attributes):
         tag = tag.lower()
@@ -46,6 +47,7 @@ class BodyReader(HTMLParser):
         if self.body_depth and not self.skip_depth and is_image(tag):
             attrs = dict(attributes)
             self.images.append({
+                "offset": self.offset,
                 "src": reference(attrs),
                 "alt": attrs.get("alt") or "",
             })
@@ -59,6 +61,7 @@ class BodyReader(HTMLParser):
     def handle_data(self, value):
         if self.body_depth and not self.skip_depth:
             self.chunks.append(value)
+            self.offset += len(visible_text(value))
 
 
 def visible_text(value: str) -> str:
@@ -200,6 +203,8 @@ def verify_cached_source(
                     flag("IMAGE_REFERENCE_COUNT_MISMATCH", ordinal)
                 for ref_a, ref_b in zip(first.images, second.images):
                     used_refs += 1
+                    if ref_a["offset"] != ref_b["offset"]:
+                        flag("IMAGE_ANCHOR_MISMATCH", ordinal)
                     origin = local_member(src_name, ref_a["src"])
                     target = local_member(chapter_name, ref_b["src"])
                     if not origin or not target or origin not in source.namelist() or target not in names:
