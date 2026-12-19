@@ -4,6 +4,7 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -181,6 +182,8 @@ class CrossBook(unittest.TestCase):
         cookie.write_text("synthetic test", encoding="utf-8")
         provider = MultiProvider()
         provider.markup = markup
+        formal = BOOK_ID + "_" + identity
+        provider.read_reader_state = lambda html: SimpleNamespace(book_id=formal)
         if copyright_page:
             provider.chapters[0]["title"] = "版权信息"
         raw = picture or png()
@@ -188,7 +191,7 @@ class CrossBook(unittest.TestCase):
             (directory / "glyph-preserve.json").write_text(
                 json.dumps({sha256(raw).hexdigest(): reading}), encoding="utf-8")
         save_catalog(build_catalog(provider.chapters, title="合成测试书", author="作者",
-                                   book_id=BOOK_ID, reader_id=identity, upstream_sha="pinned"), cat)
+                                   book_id=formal, reader_id=identity, upstream_sha="pinned"), cat)
         init_queue(cat, db)
 
         def repair(src, dst, **kwargs):
@@ -202,6 +205,31 @@ class CrossBook(unittest.TestCase):
         report = json.loads(buf.getvalue())
         self.assertEqual(report["format_audit"]["status"], "FORMAT_AUDIT_PASS", report)
         return directory, report
+
+    def test_scroll_and_single_photo_books_with_shared_assets(self):
+        pic = ('<div class="qrbodyPic"><img src="https://res.weread.qq.com/wrepub/a.png"'
+               ' data-w="800" data-w="800"/></div>')
+        intro = '<p id="repeat">甲</p><p id="repeat">' + "样本正文"*45 + "</p>"
+        with tempfile.TemporaryDirectory() as tmp:
+            first, report = self.make(Path(tmp), "scrolls",
+                                      "<body>"+intro+"</body><body>"+pic*3+"</body>", picture=png(800, 130))
+            second, other = self.make(Path(tmp), "singles", "<body>"+intro+pic+"文字"+pic+"</body>",
+                                      picture=png(800, 130))
+            self.assertEqual(report["source_bodies"]["markup_repairs"][0]["counts"],
+                             {"image_attributes": 3, "renamed_ids": 1})
+            self.assertEqual(report["scroll_layout"][0], {"ordinal": 1, "images": [1, 2, 3]})
+            self.assertEqual(other["scroll_layout"], [])
+            pair = check_books([first, second])
+            self.assertTrue(pair["passed"], pair)
+            self.assertEqual(pair["results"][0]["source"]["scroll_panels"], 6)
+            with ZipFile(first / "final/reading/book.epub") as archive:
+                text = archive.read("OEBPS/text/chapter_0001.xhtml").decode()
+                self.assertEqual(text.count('class="wr-scroll"'), 1)
+                self.assertEqual(text.count('data-w="800"'), 3)
+            (first / "chapters/0001.bodies.json").unlink()
+            failed = check_books([first, second])
+            self.assertFalse(failed["passed"])
+            self.assertTrue(failed["results"][1]["passed"])
 
     def test_same_glyph_different_book_readings_and_title_policy(self):
         wrapper = ('<div class="newCopyRightTitleWrapper">'

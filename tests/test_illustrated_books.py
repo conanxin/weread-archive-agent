@@ -206,6 +206,59 @@ class PdfTests(Temp):
         self.assertEqual((r["status"], r["jpeg_exact"]), ("PDF_IMAGES_EXACT", 2))
         self.assertFalse(self.out.exists())
 
+    def test_correct_bytes_wrong_ratio_only_one_repeated_draw(self):
+        import fitz
+        raw = self.pic(size=(65, 63))
+        self.pair([raw, raw], [raw, raw])
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((15, 25), "unchanged")
+            ref = page.insert_image((10, 50, 75, 113), stream=raw)
+            page.insert_image((10, 150, 75, 215), xref=ref, keep_proportion=False)
+            doc.save(self.pdf)
+        original = self.pdf.read_bytes()
+        issues = check_images(self.ep, self.pdf)
+        self.assertEqual(issues["jpeg_exact"], 2)
+        self.assertEqual(issues["issue_codes"], {"ASPECT_RATIO_MISMATCH": 1})
+        self.assertEqual(issues["examples"][0]["image_index"], 2)
+        restored = check_images(self.ep, self.pdf, self.out)
+        self.assertEqual(restored["status"], "PDF_IMAGES_RESTORED", restored)
+        self.assertEqual(restored["restored_drawings"], 1)
+        self.assertEqual(restored["restored_objects"], 0)
+        self.assertEqual(restored["restored_pages"], [1])
+        self.assertEqual(original, self.pdf.read_bytes())
+        with fitz.open(self.out) as doc:
+            self.assertEqual(doc[0].get_text().strip(), "unchanged")
+            self.assertEqual([i["bbox"] for i in doc[0].get_image_info()],
+                             [(10, 50, 75, 113), (10, 151, 75, 214)])
+
+    def test_rotated_draw_axes_and_tolerance(self):
+        import fitz
+        raw = self.pic(size=(100, 50))
+        self.pair([raw, raw], [raw, raw])
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_image((5, 5, 55, 105), stream=raw, rotate=90)
+            page.insert_image((12, 110, 115, 160), stream=raw, keep_proportion=False)
+            doc.save(self.pdf)
+        report = check_images(self.ep, self.pdf)
+        self.assertEqual(report["status"], "PDF_IMAGES_EXACT", report)
+        self.assertEqual(report["aspect_checked"], 2)
+
+    def test_shared_page_stream_never_rewritten(self):
+        import fitz
+        raw = self.pic()
+        self.pair([raw, raw], [raw, raw])
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_image((5, 5, 100, 100), stream=raw, keep_proportion=False)
+            doc.copy_page(0)
+            doc.save(self.pdf)
+        report = check_images(self.ep, self.pdf, self.out)
+        self.assertEqual(report["issue_codes"], {"ASPECT_RATIO_MISMATCH": 2})
+        self.assertEqual(report["geometry_repair"], "UNSAFE_OR_AMBIGUOUS_DRAW")
+        self.assertFalse(self.out.exists())
+
     def test_reencoded_changed_bytes_repaired_in_separate_output(self):
         raw, changed = self.pic(), self.pic(quality=78)
         self.pair([raw], [changed])

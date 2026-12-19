@@ -20,7 +20,8 @@ import sys
 from typing import Any, Callable
 
 from tools.catalog_snapshot import load_provider
-from tools.chapter_bodies import check_bindings, evidence, image_evidence, merge_bodies, verify_written
+from tools.chapter_bodies import (MarkupConflict, check_bindings, evidence, image_evidence, merge_bodies,
+                                  require_receipt, verify_checkpoint, verify_written)
 from tools.checkpoint_queue import queue_report
 
 GOOD_EPUB = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED"
@@ -134,6 +135,8 @@ def _error_code(exc: Exception) -> str:
     """Stable non-sensitive categories. Never output exception text or URLs."""
     message = str(exc).lower()
     for code in (
+        "BODY_DUPLICATE_ID_REFERENCED", "BODY_ATTRIBUTE_CONFLICT", "BODY_UNSAFE_ATTRIBUTE",
+        "BODY_REPAIR_MISMATCH", "MISSING_MULTI_BODY_RECEIPT", "BODY_IMAGE_TRAVERSAL_MISMATCH",
         "BODY_IMAGE_BINDING_MISMATCH", "BODY_PART", "BODY_NESTED_MARKER", "BODY_ORDER_MISMATCH", "BODY_BOUNDARY_INVALID",
         "BODY_TRAILING_CONTENT", "BODY_STRUCTURE_INVALID", "BODY_DUPLICATE_ID", "BODY_IMAGE_MISMATCH", "BODY_TEXT_MISMATCH",
         "IMAGE_ASSETS_INCOMPLETE", "CONTENT_SUSPICIOUS", "TXT_FALLBACK_INCOMPLETE", "STRUCTURE_INCOMPLETE",
@@ -247,6 +250,12 @@ def _resume_or_capture(
             final, inspector=inspector, provider_words=provider_words
         )
         if ok:
+            record = json.loads(receipt.read_bytes()) if receipt.is_file() else {}
+            if len(record.get("bodies", [])) > 1:
+                verify_checkpoint(final, record)
+            else:
+                require_receipt(raw, record)
+                require_receipt(final, record)
             saved_fallback = raw.with_name(f"{ordinal:04d}.txt-fallback.partial.epub")
             return final, checked, True, ("txt_fallback" if saved_fallback.is_file() else "epub")
         raise ValueError(code or "STRUCTURE_INCOMPLETE")
@@ -262,7 +271,8 @@ def _resume_or_capture(
             client, book_id=book_id, chapter=chapter,
             sleep_seconds=sleep, content_format=["auto"],
         )
-        merged, stats = merge_bodies(xhtml)
+        repairs = {}
+        merged, stats = merge_bodies(xhtml, repairs=repairs)
         proof = evidence(xhtml) if len(stats) > 1 else None
         # Persist raw chapter atomically. Interrupted raw writes are not adopted.
         staged = raw.with_name(raw.name + ".writing")
@@ -284,6 +294,8 @@ def _resume_or_capture(
             if proof["image_order_sha256"] != image_evidence(written)["image_order_sha256"]:
                 raise ValueError("BODY_IMAGE_MISMATCH")
             check_bindings(written, proof)
+        if repairs:
+            proof["markup_repairs"] = repairs
         tmp = receipt.with_suffix(".tmp")
         tmp.write_text(json.dumps(proof or {"bodies": stats}), encoding="utf-8")
         os.replace(tmp, receipt)
@@ -291,6 +303,11 @@ def _resume_or_capture(
 
     record = json.loads(receipt.read_bytes()) if receipt.exists() else {}
     multi = len(record.get("bodies", [])) > 1
+    if raw_usable:
+        if multi:
+            record["parts"] = verify_written(raw, record, raw=True)
+        else:
+            require_receipt(raw, record)
     checked = inspector(raw, expected=1)
     source = raw
     if checked["status"] != GOOD_EPUB and (
@@ -328,9 +345,12 @@ def _resume_or_capture(
 
     if multi:
         verify_written(source, record, raw=False)
-    elif content_source == "epub" and record.get("image_bindings_sha256"):
-        from tools.source_parity_audit import _chapter_xhtml
-        check_bindings(_chapter_xhtml(source), record)
+    elif content_source == "epub":
+        if source != raw:
+            require_receipt(source, record)
+        if record.get("image_bindings_sha256"):
+            from tools.source_parity_audit import _chapter_xhtml
+            check_bindings(_chapter_xhtml(source), record)
 
     # Original .partial.epub is retained as the text-fetch checkpoint.
     staged_final = final.with_name(final.name + ".writing")
@@ -466,6 +486,8 @@ def run_chapter_worker(
                     code = _error_code(exc)
                     _set_state(conn, ordinal, "FAILED", error_code=code)
                     failures.append({"ordinal": ordinal, "reason_code": code})
+                    if isinstance(exc, MarkupConflict):
+                        failures[-1].update(exc.location)
                     # No high-rate retry loops or continued calls after an
                     # access, login, chapter, or image issue.
                     break

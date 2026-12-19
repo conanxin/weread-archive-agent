@@ -559,29 +559,39 @@ def heading_glyphs(markup, archive, document, labels, paths=None):
 
 _PREFIX = r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
 _SPLIT = re.compile(_PREFIX + r'(?=<div\b)', re.S)
+_PICTURE_PREFIX = re.compile(_PREFIX + r'(?=<p\b)', re.S)
 _PLATE = re.compile(_PREFIX + r'(?P<plate><p\b[^>]*>.*?</p>\s*<h1\b[^>]*>[^<]+</h1>)', re.S)
 
 
 def split_plate(nodes, title):
-    """Recognize picture / main title / picture / subtitle, preserving original nodes."""
+    """Recognize two title lines interleaved with or framed by two plates."""
     if len(nodes) < 4 or not title:
         return False
     parts = nodes[:4]
     tags = [n.tag.rsplit("}", 1)[-1] for n in parts]
     classes = [set(n.get("class", "").split()) for n in parts]
-    if tags != ["p", "h1", "p", "h1"] or classes != [
+    if tags == ["p", "h1", "h1", "p"] and classes == [
+            {"bleed-pic"}, {"thirdTitle", "center"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}]:
+        plates, lines = (parts[0], parts[3]), parts[1:3]
+        if any(n.tag.rsplit("}", 1)[-1] != "span" or len(n) or set(n.attrib) - {"id"}
+               for line in lines for n in line):
+            return False
+    elif tags == ["p", "h1", "p", "h1"] and classes == [
             {"bleed-pic"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}, {"title"}]:
+        plates, lines = parts[::2], parts[1::2]
+        if any(len(n) for n in lines):
+            return False
+    else:
         return False
     if any((n.tail or "").strip() for n in parts[:3]):
         return False
-    for plate in parts[::2]:
+    for plate in plates:
         if (not len(plate) or "".join(plate.itertext()).strip()
                 or any(n.tag.rsplit("}", 1)[-1] != "img" or len(n)
                        or not n.get("src", "").strip() for n in plate)):
             return False
-    lines = parts[1::2]
-    return (all(not len(n) and (n.text or "").strip() for n in lines)
-            and "".join("".join(n.text for n in lines).split()) == "".join(title.split()))
+    values = ["".join("".join(n.itertext()).split()) for n in lines]
+    return all(values) and "".join(values) == "".join(title.split())
 
 
 def leading_split_plate(markup, title, *, generated=False):
@@ -746,12 +756,15 @@ def reading_heading(xhtml: str, *, catalog_title: str, glyphs=None) -> tuple[str
     if len(bodies) != 1:
         return xhtml, "ambiguous_body"
     start = bodies[0].start()
+    prefix = _PICTURE_PREFIX.match(xhtml, start)
+    if (prefix and normalize_heading(prefix["generated"]) == normalize_heading(catalog_title)
+            and leading_split_plate(xhtml, catalog_title, generated=True)):
+        a, b = prefix.span("generated")
+        return _remove_generated_heading(xhtml, start=a, end=b), "exact"
     wrapped = _PLATE.match(xhtml, start)
     if wrapped:
         target = normalize_heading(catalog_title)
-        if (plate_heading(wrapped, target)
-                or (normalize_heading(wrapped["generated"]) == target
-                    and leading_split_plate(xhtml, target, generated=True))):
+        if plate_heading(wrapped, target):
             a, b = wrapped.span("generated")
             return _remove_generated_heading(xhtml, start=a, end=b), "exact"
         return xhtml, "unproven_plate"

@@ -326,6 +326,7 @@ def assemble_book(
         from tools.heading_rules import reading_heading, heading_glyphs
         labels = read_map(glyph_map)
         report["plate_layout"] = []
+        report["scroll_layout"] = []
         report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
     toc = ReadingTOC() if reading_edition else None
     coverage = {"unrecorded": [], "multi_body": [], "image_only_parts": []}
@@ -337,6 +338,12 @@ def assemble_book(
         ordinal = item["ordinal"]
         receipt = item["file"].with_name(f"{ordinal:04d}.bodies.json")
         record = json.loads(receipt.read_bytes()) if receipt.is_file() else {}
+        if record.get("markup_repairs"):
+            coverage.setdefault("markup_repairs", []).append(
+                dict(ordinal=ordinal, counts=record["markup_repairs"]))
+        if len(record.get("bodies", [])) < 2:
+            from tools.chapter_bodies import require_receipt
+            require_receipt(item["file"].with_suffix(".partial.epub"), record)
         if not record.get("bodies"):
             coverage["unrecorded"].append(ordinal)
         elif len(record["bodies"]) > 1:
@@ -382,7 +389,10 @@ def assemble_book(
                     key = _resolve_relative("OEBPS/text/chapter.xhtml", src)
                     with z.open(paths[key]) as fh:
                         return fh.read(262144)
-                text, plates = apply_plates(text, item["chapter_title"], header)
+                groups = []
+                text, plates = apply_plates(text, item["chapter_title"], header, scrolls=groups)
+                for group in groups:
+                    report["scroll_layout"].append(dict(ordinal=ordinal, images=[j+1 for j in group]))
             if plates:
                 report["plate_layout"].append({"ordinal": ordinal, "images": plates})
         chapter_data.append((item["ordinal"], text, css))

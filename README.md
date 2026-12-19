@@ -32,6 +32,10 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 ### 目录和多份正文
 
+同一段内重复的 ID 只在未发现引用时自动处理。首处保留，后续位置改用不冲突的 ID。若有链接等指向重名标识，工具会报告 `BODY_DUPLICATE_ID_REFERENCED`。图片标签中重复的同名同值属性只保留一次，遇到不同值会报告 `BODY_ATTRIBUTE_CONFLICT`。可在 `source_bodies.markup_repairs` 查看修正过的条目和计数。
+
+续跑会复查多段回执、原始章节和已写出的章节。缺少回执但仍有多段标记时，`MISSING_MULTI_BODY_RECEIPT` 会阻止复用。若原始响应和回执都没有记录某一段，离线核验无法推断这一段是否存在。
+
 - 阅读版按正文 H1–H6 层级生成 EPUB 导航和 NCX。比如某辑的首篇与辑名共用一个条目，两个标题会分别指向对应位置。保留原有锚点，为缺少 ID 的标题生成不重复的 ID。两棵目录的顺序、层级、标题和目标会交叉核对。
 - 在 `book.report.json` 查看 `toc.entries`、`roots` 和 `depth`。首标题无法匹配目录或目标 ID 有冲突时保留章节入口，检查 `toc.review_ordinals`。同名小节仍可各有入口。目录项数可以多于章节包数。
 - 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
@@ -40,6 +44,10 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
 
 ### 从章节缓存独立核验成品
+
+章首为「图、章号、章名、图」时，要求两行标题使用已识别的样式，合起来与目录一致，且图内无夹文。仅去除额外生成的标题，保留两行原文、定位标识和前后图片。阅读目录与带封面索引版的 Markdown、TXT 核验使用同一顺序。
+
+阅读版将连续的同宽窄图按原序成组排版，每张图仍独立保存。候选限于无图注的单图 `qrbodyPic`，宽至少 650 像素，高宽比在 [0.07, 0.31) 内，与首图高度相差不超过 10%，累计高度不超过宽度的 1.24 倍。遇到分段、正文或显式分页会断开。查看 `scroll_layout` 的章节号和章内图序（从 1 计数）。PDF 核验会报告跨页的 `split_scroll`。尺寸规则只能识别排版候选，图像内容仍需看图确认。
 
 阅读版组装后自动生成 format_audit。也可以单独指定任意一种或多种成品复查，未传入的格式不参与结论。用同一份已确认字图映射。不要将一份成品当作其他三份的参考。
 
@@ -124,7 +132,7 @@ python -m tools.cross_book_regression BOOK_DIR_1 BOOK_DIR_2
 
 已生成标准阅读版 PDF 时可运行 `python -m tools.cross_book_regression --pdf BOOK_DIR_1 BOOK_DIR_2`，逐书核验四种格式。缺少 PDF 或表图尺寸异常都会使这次回归失败。
 
-可追加更多书目录。命令只读各目录下的缓存和 final/reading 成品，要求至少两个不同的 reader_id。分别核对缓存与 EPUB 的正文、图片次序和图前字符数，并检查三种格式。图前字符数独立于 HTML 解析器的列号，换行、标签长度和图片路径不应改变它。普通 TXT 的编号占位与带图索引版的文件名分开核验，带图索引版请另用 format-audit 指定封面和文件检查。
+可追加更多书目录。命令只读各目录下的缓存和 final/reading 成品，要求至少两本不同的书。优先使用 formal_book_id，旧目录缺少该字段才使用 reader_id。同一本书的不同阅读位置只计一次。分别核对缓存与 EPUB 的正文、图片次序和图前字符数，并检查三种格式。图前字符数独立于 HTML 解析器的列号，换行、标签长度和图片路径不应改变它。普通 TXT 的编号占位与带图索引版的文件名分开核验，带图索引版请另用 format-audit 指定封面和文件检查。
 
 报告用序号标识每本书。任一本失败或书号重复时仍检查后续书，最后返回 2，全部通过返回 0。结果仅说明本地缓存与成品的对应关系，未检查在线源是否缺段。
 
@@ -231,6 +239,8 @@ python -m tools.glyph_candidates --report $glyphs @fontArgs --library $db --hold
 `--holdout` 拒绝混用 `--reference`，跳过图库已收录的同像素图。`--score-map` 在候选计算完成后才读取。`metrics` 分别统计出现次数与不同 SHA-256，列出图库重合数、未标注数、计分数、无候选数和前一、前三命中数。准确率以 `scored` 为分母，无候选计错。对照实验应使用同一批计分样本。按结构能识读、尚不能确认具体码位的古文字继续保留原图。
 
 ### 按 EPUB 原图核对 PDF
+
+每次绘制都单独计算变换矩阵两轴的长度，用实际宽高比除以原图宽高比。偏差超过 3% 时报告 `ASPECT_RATIO_MISMATCH`、页码、章内图序及页内图序。可用 `--restore-to` 生成新文件，阅读版转换也会自动尝试修正。只对能够唯一定位的直接绘图指令缩短被拉长的一轴，中心不动。共享内容流、Form、旋转后的失真或无法安全定位的图留待复核。保存前复查图片、页数、改动页的正文和各图边界。查看 `aspect_checked`、`restored_drawings` 和 `restored_pages`，其中绘制次数与修改过的图片资源数分开统计。
 
 ~~~powershell
 python -m pip install "PyMuPDF>=1.24,<2" "Pillow>=10"

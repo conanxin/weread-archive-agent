@@ -11,10 +11,10 @@ from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.cached_source_parity import local_member, visible_text as norm
-from tools.chapter_bodies import verify_checkpoint, verify_single_images
+from tools.chapter_bodies import require_receipt, verify_checkpoint, verify_single_images
 from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
 from tools.image_refs import image_dimensions, is_image, reference
-from tools.plate_layout import audit_drawings, plate_plan
+from tools.plate_layout import audit_drawings, plate_plan, scroll_groups, scroll_indices
 from tools.inline_glyphs import (inline_candidate, is_han, possible_compound, preserve_label,
                                  read_map, read_preserve)
 
@@ -47,6 +47,7 @@ class Chapter:
     book_title: str = ""
     borders: list = field(default_factory=list)
     plate_indices: list = field(default_factory=list)
+    scrolls: list = field(default_factory=list)
 
 
 def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None,
@@ -149,6 +150,8 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
         receipt = path.with_suffix(".bodies.json")
         proof = json.loads(receipt.read_bytes()) if receipt.is_file() else {}
         count = len(proof.get("bodies", []))
+        if count < 2:
+            require_receipt(path.with_suffix(".partial.epub"), proof)
         if not count:
             stats["missing_receipts"] += 1
         stats["parts"] += count
@@ -186,6 +189,11 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 with archive.open(local_member(name, src)) as fh:
                     return fh.read(262144)
             plan = plate_plan(original, row["chapter_title"], header)
+            groups = scroll_groups(original, header)
+            if groups:
+                item.scrolls = scroll_indices(original, groups)
+                stats["scroll_groups"] += len(groups)
+                stats["scroll_panels"] += sum(map(len, groups))
             if plan:
                 images = (e for e in original.iter() if is_image(e.tag))
                 item.plate_indices = [n for n, image in enumerate(images) if image in plan]
@@ -294,9 +302,13 @@ def check_pdf(path, chapters, assets):
         report, _ = _inspect(Images(), doc, False, source_refs=refs)
         if report["issue_count"]:
             issues["images"] = report["issue_codes"]
+            issues["image_examples"] = report["examples"]
         targets = []
+        scrolls = []
         index = 0
         for chapter in chapters:
+            for group in chapter.scrolls:
+                scrolls.append((chapter.ordinal, [index + j for j in group]))
             for j in chapter.plate_indices:
                 key = chapter.images[j][0]
                 targets.append((index + j, chapter.ordinal, image_dimensions(assets[key][0])))
@@ -304,7 +316,14 @@ def check_pdf(path, chapters, assets):
         problems, widths = audit_drawings(doc, targets)
         if problems:
             issues["plate_layout"] = problems
+        if scrolls and len(refs) == report["pdf_occurrences"]:
+            drawn = [p.number + 1 for p in doc for _ in p.get_image_info()]
+            for ordinal, group in scrolls:
+                numbers = sorted({drawn[j] for j in group})
+                if len(numbers) != 1:
+                    issues.setdefault("split_scroll", []).append(dict(ordinal=ordinal, pages=numbers))
         return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"],
+                            scroll_groups=len(scrolls), aspect_checked=report["aspect_checked"],
                             plate_width_fractions=widths)
 
 
