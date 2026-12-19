@@ -12,6 +12,7 @@ from tools.screen_book import (classify, diagnose, ordered_rows, read, summarize
 class ResumeTests(unittest.TestCase):
     def simulate(self, mismatch=False):
         page = MagicMock()
+        page.locator.return_value.get_by_text.return_value.count.return_value = 0
         calls = []
         saved = []
 
@@ -115,6 +116,7 @@ class PagedChapterTests(unittest.TestCase):
     def capture(self, labels, limit=5, repeated=False, saved=None, checkpoint=None):
         from tools.screen_audit import walk_chapter
         page = MagicMock()
+        page.locator.return_value.get_by_text.return_value.count.return_value = 0
         page.url = "book"
         page.locator.return_value.inner_text.side_effect = labels
         page.locator.return_value.count.return_value = 0
@@ -181,3 +183,23 @@ class SummaryTests(unittest.TestCase):
             self.assertTrue(result["aligned"])
             self.assertEqual(len(result["sources"]), 4)
             self.assertEqual(compare.call_count, 1)
+
+class StartPositionTests(unittest.TestCase):
+    def test_landing_on_subpage(self):
+        from tools.screen_audit import return_to_start
+        page = MagicMock()
+        page.locator.return_value.get_by_text.return_value.count.return_value = 0
+        page.url = "book"
+        prev = page.locator.return_value.get_by_text.return_value
+        prev.count.side_effect = [1, 0]
+        return_to_start(page, "book", 4)
+        prev.first.click.assert_called_once()
+
+    def test_previous_stuck(self):
+        from tools.screen_audit import return_to_start
+        page = MagicMock()
+        page.locator.return_value.get_by_text.return_value.count.return_value = 0
+        page.url = "book"
+        page.locator.return_value.get_by_text.return_value.count.return_value = 1
+        with self.assertRaisesRegex(ValueError, "UNKNOWN_START"):
+            return_to_start(page, "book", 2)

@@ -103,12 +103,34 @@ def in_illustration(box, regions):
                for left, top, w, h in regions)
 
 
-def walk(page, url, engine, limit, get_frame=stable_frame, *, saved=None, checkpoint=None, navigate=True):
+def return_to_start(page, url, limit):
+    """A reader can restore the previously visited subpage at the original URL."""
+    previous = page.locator(".readerContentHeader").get_by_text("上一页", exact=True)
+    for _ in range(limit):
+        count = previous.count()
+        if count == 0:
+            return
+        if count != 1:
+            raise ValueError("UNKNOWN_START")
+        if page.url != url or not previous.first.is_visible():
+            raise ValueError("UNKNOWN_START")
+        previous.first.click(timeout=10000)
+        page.wait_for_timeout(1800)
+        page.locator(".readerChapterContent canvas").first.wait_for(timeout=60000)
+        if page.url != url:
+            raise ValueError("CHAPTER_CHANGED")
+    if previous.count():
+        raise ValueError("UNKNOWN_START")
+
+
+def walk(page, url, engine, limit, get_frame=stable_frame, *, saved=None, checkpoint=None, navigate=True, check_start=False):
     """Cut overlapping strips at a shared midpoint, never deduplicate by text."""
     if navigate:
         page.goto(url, wait_until="commit", timeout=60000)
     page.locator(".readerChapterContent canvas").first.wait_for(timeout=60000)
     page.wait_for_timeout(2000)
+    if navigate and check_start:
+        return_to_start(page, url, 120)
     frames, seen, lines = [], set(), []
     end = 0
     if saved:
@@ -184,7 +206,7 @@ def walk_chapter(page, url, engine, limit, get_frame=stable_frame, *, saved=None
                 checkpoint({"pages": completed + [data]})
 
         info, rows = walk(page, url, engine, limit-len(frames), get_frame,
-                          saved=restored, checkpoint=save, navigate=index == 0)
+                          saved=restored, checkpoint=save, navigate=index == 0, check_start=True)
         if restored and not info["resumed_screens"]:
             prior = []
         if not active or any(active["last"] == p["last"] for p in completed):
