@@ -1,5 +1,6 @@
 """Offline illustrated-book regression. All text, bitmaps and PDFs are synthetic."""
 from contextlib import redirect_stdout
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -173,19 +174,25 @@ class FullPageTables(unittest.TestCase):
 
 
 class CrossBook(unittest.TestCase):
-    def make(self, root, identity, markup):
+    def make(self, root, identity, markup, *, picture=None, reading=None, copyright_page=False):
         directory = root / "library" / identity
         directory.mkdir(parents=True)
         cat, db, cookie = directory / "catalog.json", directory / "chapters.sqlite", root / "cookies.txt"
         cookie.write_text("synthetic test", encoding="utf-8")
         provider = MultiProvider()
         provider.markup = markup
+        if copyright_page:
+            provider.chapters[0]["title"] = "版权信息"
+        raw = picture or png()
+        if reading:
+            (directory / "glyph-preserve.json").write_text(
+                json.dumps({sha256(raw).hexdigest(): reading}), encoding="utf-8")
         save_catalog(build_catalog(provider.chapters, title="合成测试书", author="作者",
                                    book_id=BOOK_ID, reader_id=identity, upstream_sha="pinned"), cat)
         init_queue(cat, db)
 
         def repair(src, dst, **kwargs):
-            return repair_epub_images(src, dst, downloader=lambda _: (png(), ".png", "image/png"))
+            return repair_epub_images(src, dst, downloader=lambda _: (raw, ".png", "image/png"))
 
         result = run(provider, cat, db, cookie, limit=2, repairer=repair)
         self.assertEqual(result["complete"], 2, result.get("failures"))
@@ -195,6 +202,44 @@ class CrossBook(unittest.TestCase):
         report = json.loads(buf.getvalue())
         self.assertEqual(report["format_audit"]["status"], "FORMAT_AUDIT_PASS", report)
         return directory, report
+
+    def test_same_glyph_different_book_readings_and_title_policy(self):
+        wrapper = ('<div class="newCopyRightTitleWrapper">'
+                   '<h1 class="newCopyRightTitle">版权信息</h1></div>')
+        markup = ('<body>' + wrapper + '<p>' + '合成正文' * 42 +
+                  '<img class="normal-img-h1" src="https://res.weread.qq.com/wrepub/a.png"/>后</p></body>')
+        with tempfile.TemporaryDirectory() as tmp:
+            first, a = self.make(Path(tmp)/"a", "one", markup, picture=png(36, 40),
+                                 reading="reading:甲", copyright_page=True)
+            second, b = self.make(Path(tmp)/"b", "two", markup, picture=png(36, 40),
+                                  reading="uncertain:专名")
+            self.assertEqual(a["format_audit"]["source"]["generated_titles"], 1)
+            self.assertEqual(b["format_audit"]["source"].get("generated_titles", 0), 0)
+            self.assertEqual((a["glyphs"]["pending"], b["glyphs"]["pending"]), (0, 2))
+            self.assertEqual(a["format_audit"]["source"]["glyph_reading"], 2)
+            self.assertEqual(b["format_audit"]["source"]["glyph_uncertain"], 2)
+            self.assertTrue(check_books([first, second])["passed"])
+            # Keep the exact same PNG, but silently change only the alt reading.
+            md = first / "final/reading/book/fulltext.md"
+            data = md.read_text(encoding="utf-8")
+            self.assertIn("释读·甲", data)
+            md.write_text(data.replace("释读·甲", "释读·乙"), encoding="utf-8")
+            report = check_books([first, second])
+            self.assertFalse(report["passed"])
+            self.assertFalse(report["results"][0]["formats"]["md"])
+            self.assertTrue(report["results"][1]["passed"])
+
+    def test_compound_repeated_across_chapters(self):
+        markup = ('<body><p class="imgtitle"><img class="normal-img-h1" '
+                  'src="https://res.weread.qq.com/wrepub/pair.png"/>' + '合成说明' * 40 + '</p></body>')
+        with tempfile.TemporaryDirectory() as tmp:
+            root, report = self.make(Path(tmp), "pair", markup, picture=png(266, 123),
+                                     reading="compound:甲乙")
+            self.assertEqual(report["glyphs"]["preserved"], {"compound": 2})
+            self.assertEqual(report["glyphs"]["resolved"], 0)
+            txt = (root / "final/reading/book/fulltext.txt").read_text("utf-8")
+            self.assertIn("[合图字形·甲乙 0001]", txt)
+            self.assertIn("[合图字形·甲乙 0002]", txt)
 
     def test_unsigned_legacy_single_needs_original_image_evidence(self):
         raw = '<body><p>' + "合成正文" * 42 + '</p><img src="https://res.weread.qq.com/wrepub/a.png"/></body>'

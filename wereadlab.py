@@ -475,7 +475,8 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     if include_text:
         txt = directory / "fulltext.txt"
         plain = re.sub(r"(?m)^#{1,6} ", "", text)
-        plain = re.sub(r"!(\[(?:待核字图|示意图|异体原图|待考字图) \d+\])\([^)]+\)", r"\1", plain)
+        plain = re.sub(r"!(\[(?:待核字图|示意图|异体原图|待考字图|族徽|释读|合图字形)"
+                       r"(?:·[^\]\n ]+)? \d+\])\([^)]+\)", r"\1", plain)
         txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", plain), encoding="utf-8")
         produced["txt"] = str(txt)
     return produced

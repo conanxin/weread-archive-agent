@@ -192,6 +192,23 @@ python -m tools.glyph_candidates --report $glyphs @fontArgs --corpus "$edition/b
 - 想固定保留某张图时，在书目目录的 `glyph-preserve.json` 用原图 SHA-256 作键，值填 `diagram`（示意图）、`variant`（已辨读的特殊写法）或 `uncertain`（待考）。也可显式传 `book assemble --glyph-preserve 文件名`。不要同时为同一哈希指定汉字和保留原图。确认新字后先移除对应保留项。
 - Markdown 保留这些原图，TXT 输出带类别及序号的标记。报告的 `resolved` 只统计已转写处数，`preserved` 逐类统计。待考项同时计入 `pending`。阅读版 EPUB 保留所有图片，只给已核单字补充缺失的替代文字。
 
+### 铭文释读和版权页标题
+
+对能解释含义、仍需保留原图的铭文，用本书的 `glyph-preserve.json` 记录原图 SHA-256 与下表中的值。标注只随该书导出，不进入跨书单字库。直接转写仍使用 `glyph-map.json`。
+
+| 值示例 | 适用情形 | 输出 |
+| --- | --- | --- |
+| `reading:甲` | 可释为某字，原形与今字有别 | 原图与单字释读 |
+| `compound:甲乙` | 一图多字，按构形标注 | 原图与 2 到 6 个汉字的标注 |
+| `emblem` | 独立族徽，未把图形当作正文单字 | 族徽标记与编号 |
+| `uncertain:器铭专名` | 仍有歧义 | 待考标记与编号，仍计入 pending |
+
+表中汉字均为示例。释读和合图文字可在 Markdown 源文件、TXT 和核对页中查找。格式审计会核对标记中的文字和编号，即使图片未变，改错释读也会报差异。跨书报告在 source 内按类别统计，四种格式一致与每个古字都能确定是两项独立结论。
+
+仅在有正文的段落中，为 normal-img-h1 样式补查宽高比大于 1.8 且不超过 3.2、宽不超过 320 像素、高 12 到 160 像素的连写图。拒绝把多字图填成一个汉字。
+
+阅读版还会识别仅包含单个 newCopyRightTitle 标题的 newCopyRightTitleWrapper。目录、生成的 H1、原题均为“版权信息”且结构无歧义时，只移除生成标题。保留原题和定位锚点，遇到夹有说明、图片或多余内容的容器时不删。
+
 ### 跨书字图库与新书验证
 
 沿用上节的字体参数。请把 SQLite 文件留在本机。每个 `--book` 指向含 `catalog.json`、人工核定的 `glyph-map.json` 和 `chapters/0001.epub` 等章节原件的书目目录。
