@@ -445,9 +445,9 @@ def _remove_generated_heading(xhtml: str, *, start: int, end: int) -> str:
     return transformed
 
 
-def dedupe_with_policy(xhtml: str, *, catalog_title: str, policy: str) -> tuple[str, bool]:
+def dedupe_with_policy(xhtml: str, *, catalog_title: str, policy: str, glyphs=None) -> tuple[str, bool]:
     if policy == "reading":
-        result, _ = reading_heading(xhtml, catalog_title=catalog_title)
+        result, _ = reading_heading(xhtml, catalog_title=catalog_title, glyphs=glyphs)
         return result, result != xhtml
     inspected = inspect_heading_pair(xhtml, catalog_title=catalog_title, policy=policy)
     if inspected["status"] != "MATCHED":
@@ -533,12 +533,103 @@ _ANCHORED_SECOND = re.compile(
 )
 
 
-def reading_heading(xhtml: str, *, catalog_title: str) -> tuple[str, str]:
+def heading_glyphs(markup, archive, document, labels, paths=None):
+    """Resolve only glyphs in the leading title group, using the source bytes."""
+    import hashlib
+    import posixpath
+    import xml.etree.ElementTree as ET
+
+    match = _SPLIT.search(markup)
+    if not labels or not match:
+        return {}
+    try:
+        group = ET.fromstring(match["group"])
+    except ET.ParseError:
+        return {}
+    result = {}
+    for image in group.iter("img"):
+        src = image.get("src", "")
+        name = posixpath.normpath(posixpath.join(posixpath.dirname(document), src))
+        if paths is not None:
+            name = paths.get(name)
+        if name in archive.NameToInfo:
+            key = hashlib.sha256(archive.read(name)).hexdigest()
+            if key in labels:
+                result[src] = labels[key]
+    return result
+
+
+_WRAPPED = re.compile(
+    r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
+    r'(?:<div class="textborder">\s*<h1 class="secondTitle">(?P<plain>[^<]+)</h1>\s*</div>'
+    r'|<p class="bleed-pic">\s*<img\b[^>]*?/\s*>\s*</p>\s*'
+    r'<h1 class="firstTitle">(?P<plate>[^<]+)</h1>)'
+)
+
+
+
+_SPLIT = re.compile(
+    r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
+    r'(?P<group><div\s+class=["\x27]border["\x27]\s*>.*?</div>)', re.S
+)
+# A catalogue may spell an unavailable character by its two components.
+# Never rewrite ordinary parentheses or infer a character from shape alone.
+_COMPONENTS = {"\U00026262": "（缶霝）"}
+
+
+def split_heading(xhtml, match, title, glyphs):
+    import xml.etree.ElementTree as ET
+    from tools.inline_glyphs import is_han
+
+    try:
+        group = ET.fromstring(match["group"])
+    except ET.ParseError:
+        return xhtml, "invalid_group"
+    expected = ["fourthTitle title-l", "secondTitle", "title"]
+    if (len(group) != 3 or (group.text or "").strip()
+            or any(h.tag != "h2" or h.get("class") != cls or (h.tail or "").strip()
+                   for h, cls in zip(group, expected))):
+        return xhtml, "unknown_group"
+    target = normalize_heading(title)
+    if not target or normalize_heading(match["generated"]) != target:
+        return xhtml, "catalog_title_mismatch"
+    parts = []
+    for line in group:
+        part = line.text or ""
+        for img in line:
+            char = (glyphs or {}).get(img.get("src"))
+            if (img.tag != "img" or img.get("class") != "s-pic" or len(img)
+                    or not char or not is_han(char) or img.get("alt", "").strip() not in ("", char)):
+                return xhtml, "unverified_inline"
+            part += char + (img.tail or "")
+        if not part.strip():
+            return xhtml, "empty_line"
+        parts.append(part)
+    projected = "".join("".join(parts).split())
+    if projected != target and "".join(_COMPONENTS.get(c, c) for c in projected) != target:
+        return xhtml, "catalog_title_mismatch"
+    a, b = match.span("generated")
+    return _remove_generated_heading(xhtml, start=a, end=b), "exact"
+
+
+
+def reading_heading(xhtml: str, *, catalog_title: str, glyphs=None) -> tuple[str, str]:
     """Project only known inline notes out of the comparison, never the output."""
     bodies = list(re.finditer(r"<body\b[^>]*>", xhtml, re.I))
     if len(bodies) != 1:
         return xhtml, "ambiguous_body"
     start = bodies[0].start()
+    wrapped = _WRAPPED.match(xhtml, start)
+    if wrapped:
+        target = normalize_heading(catalog_title)
+        source = wrapped["plain"] or wrapped["plate"]
+        if target and normalize_heading(wrapped["generated"]) == target == normalize_heading(source):
+            a, b = wrapped.span("generated")
+            return _remove_generated_heading(xhtml, start=a, end=b), "exact"
+        return xhtml, "catalog_title_mismatch"
+    group = _SPLIT.match(xhtml, start)
+    if group:
+        return split_heading(xhtml, group, catalog_title, glyphs)
     pair = UNKNOWN_LEADING_PAIR.match(xhtml, start)
     comparison = xhtml
     annotated = False

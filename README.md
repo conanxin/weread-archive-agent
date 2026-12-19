@@ -39,6 +39,21 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
 
+### 分行标题、跨页图片与页脚
+
+阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 --glyph-map。旧版标题策略不变。
+
+~~~powershell
+python wereadlab.py pdf-layout book.pdf --epub book.epub --json
+python wereadlab.py pdf-layout raw.pdf --clean-to candidate.pdf --json
+python wereadlab.py pdf-images book.epub candidate.pdf --json
+~~~
+
+- 不指定 --clean-to 时只检查。footer_pages 是识别出的物理页号，正文提取仅排除连续至少三页、位置稳定、底部居中、独立且与物理页号一致的数字。PDF 文件本身仍显示页码。注释搜索也使用该提取逻辑。偏移页号、罗马数字和边角页码需要另核。
+- --epub 按 spine 顺序拼接正文，忽略空白后比较。body.equal 为 false 时返回 PDF_LAYOUT_REVIEW，停止写出。额外封面文字、页眉和阅读器插入的文字可能需要复核。没有提供 EPUB 时不推断正文一致。
+- 仅处理支持的单内容流、外层矩形裁切和直接图片绘制。核对跨页图片对象、摘要、位置及尺寸，重新打开两个版本比较文字和 144 dpi 渲染，裁切边界上下各留半个点处理像素取整。未检测到适用记录时不生成文件。先查 written，再使用候选文件。目标已存在时拒绝覆盖。
+- 阅读版转换中，如果 PDF 比 EPUB 多绘制了图片，会自动尝试上述清理。只有重新核对全部图序与图像内容通过时才采用候选文件。其他情况保留原 PDF 和检查结果。单独运行 pdf-layout 不能代替 pdf-images 或人工核查。
+
 ### 字图确认
 
 生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序识别 s-pic、h-pic 等类别、行高量级的 em/rem 图片和文字中的小幅 GIF、PNG、JPEG。结合像素尺寸、长宽比和上下文排除窄长图版。疑似多字符图计入 possible_compounds 和待核总数，跳过单字候选搜索。核对页会显示局部上下文，单独存入本地 glyph-context.json。小图可能含装饰符号，需看原图确认。

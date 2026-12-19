@@ -21,7 +21,7 @@ from zipfile import ZipFile
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.inline_glyphs import read_map
 from tools.image_refs import is_image, reference, xml_images
-from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy
+from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy, heading_glyphs
 
 PASS = "P3H_CACHED_SOURCE_PARITY_PASS"
 INCOMPLETE = "P3H_CACHED_SOURCE_PARITY_INCOMPLETE"
@@ -175,7 +175,8 @@ def verify_cached_source(
                 ))
                 src_data = source.read(src_name).decode("utf-8-sig")
                 expected_data, changed = dedupe_with_policy(
-                    src_data, catalog_title=row["chapter_title"], policy=heading_policy
+                    src_data, catalog_title=row["chapter_title"], policy=heading_policy,
+                    glyphs=heading_glyphs(src_data, source, src_name, labels),
                 )
                 deduped += int(changed)
                 dest_data = book.read(chapter_name).decode("utf-8-sig")

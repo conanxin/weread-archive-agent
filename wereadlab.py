@@ -710,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    layout = sub.add_parser("pdf-layout", help="检查分页残留与页脚，可对照 EPUB 正文")
+    layout.add_argument("pdf", type=Path)
+    layout.add_argument("--epub", type=Path)
+    layout.add_argument("--clean-to", type=Path)
+    layout.add_argument("--json", action="store_true")
     images = sub.add_parser("pdf-images", help="按 EPUB 图序核对 PDF 中的原始 JPEG、像素和透明度")
     images.add_argument("epub", type=Path)
     images.add_argument("pdf", type=Path)
@@ -718,6 +723,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "pdf-layout":
+        from tools.pdf_layout import layout_report
+        try:
+            data = result(**layout_report(args.pdf, args.clean_to, args.epub))
+        except Exception as exc:
+            data = result("PDF_LAYOUT_ERROR", error_code=type(exc).__name__)
     elif args.command == "pdf-images":
         from tools.pdf_images import check_images
         data = result(**check_images(args.epub, args.pdf, args.restore_to))
@@ -1003,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

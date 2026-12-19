@@ -322,7 +322,8 @@ def assemble_book(
         "total_chapter_text_chars": sum(i["text_characters"] for i in items),
     }
     if reading_edition:
-        from tools.heading_rules import reading_heading
+        from tools.heading_rules import reading_heading, heading_glyphs
+        labels = read_map(glyph_map)
         report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
     toc = ReadingTOC() if reading_edition else None
     coverage = {"unrecorded": [], "multi_body": []}
@@ -353,7 +354,13 @@ def assemble_book(
                 checked_images += 1
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
         if reading_edition:
-            text, reason = reading_heading(text, catalog_title=item["chapter_title"])
+            glyphs = {}
+            if labels and "s-pic" in text:
+                with zipfile.ZipFile(item["file"]) as archive:
+                    # Resolve rewritten paths back to the original image bytes.
+                    paths = {new: old for old, new, _, _ in assets}
+                    glyphs = heading_glyphs(text, archive, "OEBPS/text/chapter.xhtml", labels, paths)
+            text, reason = reading_heading(text, catalog_title=item["chapter_title"], glyphs=glyphs)
             if reason in ("exact", "annotated"):
                 report["headings"][reason].append(item["ordinal"])
             else:
@@ -365,7 +372,7 @@ def assemble_book(
         raise ValueError("ASSET_LIMIT_EXCEEDED")
     if toc:
         report["toc"] = toc.summary()
-        report["glyph_alt_added"] = label_images(chapter_data, media, read_map(glyph_map))
+        report["glyph_alt_added"] = label_images(chapter_data, media, labels)
     package, nav, ncx = _epub_markup(cat, items, media, toc)
     if toc:
         toc.check(nav, ncx)

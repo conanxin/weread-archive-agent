@@ -255,6 +255,18 @@ def check_conversion(epub, pdf):
     with TemporaryDirectory(dir=pdf.parent) as folder:
         temp = Path(folder) / "candidate.pdf"
         report = check_images(epub, pdf, temp, allow_jpeg=False)
+        if (report["status"] == "PDF_IMAGES_REVIEW"
+                and report["pdf_occurrences"] > report["epub_references"]):
+            from tools.pdf_layout import layout_report
+            cleaned = Path(folder) / "clipped.pdf"
+            layout = layout_report(pdf, cleaned)
+            report["layout"] = layout
+            if layout["written"]:
+                checked = check_images(epub, cleaned, temp, allow_jpeg=False)
+                if checked["status"] in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
+                    if checked["status"] == "PDF_IMAGES_EXACT":
+                        cleaned.replace(temp)
+                    report = dict(checked, status="PDF_IMAGES_RESTORED", layout=layout)
         if report["status"] == "PDF_IMAGES_RESTORED":
             temp.replace(pdf)
             report["output"] = str(pdf)
