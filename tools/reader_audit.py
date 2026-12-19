@@ -158,6 +158,7 @@ def audit_reader(root, cookie, requested, script, revision):
     stage = "LOCAL_INTEGRITY"
     try:
         catalog, selected, rows = checked_book(root, requested)
+        report["catalog_sha256"] = sha256((root / "catalog.json").read_bytes()).hexdigest()
         if not revision or revision != catalog.get("upstream_sha"):
             raise ValueError()
         report["eligible"] = len(selected)
