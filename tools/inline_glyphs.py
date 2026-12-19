@@ -16,7 +16,22 @@ def is_han(char: str) -> bool:
                 ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))))
 
 
-PRESERVE_LABELS = {"diagram": "示意图", "variant": "异体原图", "uncertain": "待考字图"}
+PRESERVE_LABELS = {"diagram": "示意图", "variant": "异体原图", "uncertain": "待考字图",
+                   "emblem": "族徽", "reading": "释读", "compound": "合图字形"}
+
+
+def preserve_label(value):
+    """Local readings describe a picture. They never assert a codepoint for it."""
+    if not isinstance(value, str):
+        return None
+    kind, sep, text = value.partition(":")
+    if not sep:
+        return PRESERVE_LABELS.get(kind) if kind not in ("reading", "compound") else None
+    limits = {"reading": (1, 1), "compound": (2, 6), "uncertain": (1, 12)}
+    low, high = limits.get(kind, (1, 0))
+    if low <= len(text) <= high and all(is_han(c) for c in text):
+        return PRESERVE_LABELS[kind] + "·" + text
+    return None
 
 
 def _read_labels(path, valid):
@@ -44,7 +59,7 @@ def read_map(path: Path | None) -> dict:
 
 
 def read_preserve(path: Path | None, mapping: dict) -> dict:
-    labels = _read_labels(path, lambda s: isinstance(s, str) and s in PRESERVE_LABELS)
+    labels = _read_labels(path, preserve_label)
     if any(mapping.get(key) for key in labels):
         raise ValueError("GLYPH_PRESERVE_CONFLICT")
     return labels
@@ -60,6 +75,11 @@ def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
     size = raster_size(header)
     if size:
         w, h = size
+        # Multi-character inscriptions can be wider than a single glyph.
+        # Detect them only in flowing text, without enabling single-letter guesses.
+        if ("normal-img-h1" in classes and inside_text and 12 <= h <= 160
+                and w <= 320 and possible_compound(size) and w / h <= 3.2):
+            return "inline-compound"
         # A line-height style or a class cannot turn a tall plate into a character.
         if min(size) < 1 or max(size) > 256 or not .35 <= w/h <= 4:
             return None
@@ -86,6 +106,10 @@ def inline_candidate(attrs: dict, **kwargs) -> bool:
     return glyph_reason(attrs, **kwargs) is not None
 
 
+def possible_compound(size) -> bool:
+    return bool(size and size[1] and size[0] > 1.8 * size[1])
+
+
 class GlyphIndex:
     def __init__(self, mapping: dict, preserve=None):
         self.preserve = preserve or {}
@@ -98,7 +122,7 @@ class GlyphIndex:
         alt = (attrs.get("alt") or "").strip()
         labels = self.labels.setdefault(key, set())
         size = raster_size(raw)
-        compound = bool(size and size[1] and size[0] / size[1] > 1.8)
+        compound = possible_compound(size)
         if is_han(alt) and not compound:
             labels.add(alt)
         row = {"id": len(self.rows) + 1, "ordinal": ordinal, "image_index": position,
@@ -117,11 +141,20 @@ class GlyphIndex:
             if mapped:
                 labels.add(mapped)
             if key in self.preserve:
-                row.update(character=None, evidence="preserved", preserve=self.preserve[key],
-                           preserve_label=PRESERVE_LABELS[self.preserve[key]])
-                if self.preserve[key] == "uncertain":
+                value = self.preserve[key]
+                kind, _, text = value.partition(":")
+                if (kind == "reading" and row["possible_compound"]) or (
+                        kind == "compound" and not row["possible_compound"]):
+                    raise ValueError("GLYPH_READING_SIZE_CONFLICT")
+                row.update(character=None, evidence="preserved", preserve=kind,
+                           preserve_label=preserve_label(value))
+                if text:
+                    row["annotation"] = text
+                if kind == "uncertain":
                     pending += 1
                     unresolved[key] = None
+            elif row["possible_compound"] and mapped:
+                raise ValueError("GLYPH_COMPOUND_SINGLE_CHARACTER")
             elif len(labels) == 1:
                 char = next(iter(labels))
                 row.update(character=char, codepoint=f"U+{ord(char):04X}",
@@ -211,7 +244,10 @@ def label_images(chapters, assets, mapping):
             if dest not in hashes:
                 path, old = files[dest]
                 with zipfile.ZipFile(path) as z:
-                    hashes[dest] = hashlib.sha256(z.read(old)).hexdigest()
+                    raw = z.read(old)
+                    hashes[dest] = hashlib.sha256(raw).hexdigest()
+                    if mapping.get(hashes[dest]) and possible_compound(raster_size(raw)):
+                        raise ValueError("GLYPH_COMPOUND_SINGLE_CHARACTER")
             key = hashes[dest]
             char = mapping.get(key)
             if not char:

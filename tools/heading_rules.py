@@ -666,6 +666,15 @@ def container_role(group):
         return n.tag.rsplit("}", 1)[-1]
 
     tokens = set(group.get("class", "").split())
+    if (tag(group) == "div" and tokens == {"newCopyRightTitleWrapper"}
+            and set(group.attrib) <= {"class", "id"} and len(group) == 1
+            and not (group.text or "").strip() and not (group.tail or "").strip()):
+        heading = group[0]
+        if (tag(heading) == "h1" and heading.get("class") == "newCopyRightTitle"
+                and set(heading.attrib) <= {"class", "id"} and not len(heading)
+                and not (heading.tail or "").strip()
+                and normalize_heading(heading.text or "") == "版权信息"):
+            return "heading"
     if (tag(group) != "div" or len(tokens & {"border", "textborder"}) != 1
             or not len(group) or (group.text or "").strip() or "data-wr-body" in group.attrib):
         return "content"

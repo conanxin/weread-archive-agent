@@ -40,7 +40,7 @@ def write_review(directory: Path, rows: list[dict], candidates: dict | None = No
             if parts:
                 signals.append(html.escape(item["char"]) + " · " + " / ".join(parts))
         details = "<br>".join(signals)
-        label = {"preserved": first.get("preserve_label", "保留原图"), "map": "本书映射", "alt": "替代文字", "unknown": "待核",
+        label = {"preserved": html.escape(first.get("preserve_label", "保留原图")), "map": "本书映射", "alt": "替代文字", "unknown": "待核",
                  "conflict": "证据冲突，保留原图"}[first["evidence"]]
         if blocked.get(key) == "conflict":
             label = "参考记录冲突，保留原图"
@@ -71,6 +71,7 @@ border-radius:6px;cursor:pointer;margin:2px}input{text-align:center;min-width:0}
 #save{background:#155d48;color:white;font:16px system-ui;padding:10px 18px}
 @media(max-width:680px){section{grid-template-columns:100px minmax(0,1fr)}input{max-width:90px}}
 </style><h1>行内字图核对</h1>
+<p>释读只说明本处用字。合图按构形标注，族徽保留图形，待考项仍需核对。这些原图不会被单字映射替换。</p>
 <p>每种图核一次，右栏留空会保留原图和待核标记。候选字结合字形、已核样例和上下文排序，点选或手输后请核对字形和上下文。</p>
 <p>下载的 JSON 只含本次出现的字图。通过 --glyph-map 指定它重新生成文本，原文件保持不变。冲突项请先查原图和映射。</p>
 <button id="save">下载本次映射</button>

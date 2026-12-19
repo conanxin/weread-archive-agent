@@ -15,7 +15,8 @@ from tools.chapter_bodies import verify_checkpoint, verify_single_images
 from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
 from tools.image_refs import image_dimensions, is_image, reference
 from tools.plate_layout import audit_drawings, plate_plan
-from tools.inline_glyphs import PRESERVE_LABELS, inline_candidate, is_han, read_map, read_preserve
+from tools.inline_glyphs import (inline_candidate, is_han, possible_compound, preserve_label,
+                                 read_map, read_preserve)
 
 
 def documents(z):
@@ -48,7 +49,8 @@ class Chapter:
     plate_indices: list = field(default_factory=list)
 
 
-def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None, preserve=None):
+def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None,
+            preserve=None, glyph_counts=None):
     """Independent DOM traversal. Keep image anchors in the text comparison."""
     part = Chapter(ordinal)
     plain, md, txt = [], [], []
@@ -96,9 +98,17 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
                     keep = (preserve or {}).get(key)
                     if keep:
                         char = None
+                    elif possible_compound(image_dimensions(raw)):
+                        if char:
+                            raise ValueError("GLYPH_COMPOUND_SINGLE_CHARACTER")
                     elif is_han(alt):
                         char = alt if not char or char == alt else None
-                    marker = f"[{PRESERVE_LABELS.get(keep, '待核字图')} {index:04d}]"
+                    marker = f"[{preserve_label(keep) or '待核字图'} {index:04d}]"
+                    if glyph_counts is not None:
+                        kind = keep.partition(":")[0] if keep else ("resolved" if char else "unknown")
+                        glyph_counts[kind] += 1
+                    if not char:
+                        md.append(marker)
                 md.append(f"@{key}@" if indexed or not char else char)
                 txt.append(char or ("〔图 " + assets[key][1] + "〕" if indexed else marker))
             return
@@ -128,7 +138,7 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
     default_keep = directory / "glyph-preserve.json"
     preserve = read_preserve(glyph_preserve or (default_keep if default_keep.is_file() else None), labels)
     chapters, assets, roles = [], {}, Counter()
-    stats = Counter()
+    stats, glyph_counts = Counter(), Counter()
     if cover:
         raw = cover.read_bytes()
         key = sha256(raw).hexdigest()
@@ -154,7 +164,9 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
             [(name, markup)] = documents(archive)
             original = xml_body(markup)
             for div in original.iter("div"):
-                if set(div.get("class", "").split()) & {"border", "textborder"}:
+                if div.get("class") == "newCopyRightTitleWrapper" and container_role(div) == "heading":
+                    stats["copyright_headings"] += 1
+                elif set(div.get("class", "").split()) & {"border", "textborder"}:
                     roles[container_role(div)] += 1
             glyphs = heading_glyphs(markup, archive, name, labels)
             # The policy may remove only the generated first H1. Never reuse
@@ -169,7 +181,7 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 original.remove(first)
                 stats["generated_titles"] += 1
             item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
-                           glyph_ids=glyph_ids, preserve=preserve)
+                           glyph_ids=glyph_ids, preserve=preserve, glyph_counts=glyph_counts)
             def header(src):
                 with archive.open(local_member(name, src)) as fh:
                     return fh.read(262144)
@@ -197,6 +209,8 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
             if item.boundaries and count < 2:
                 raise ValueError("MISSING_MULTI_BODY_RECEIPT")
             chapters.append(item)
+    for kind, total in glyph_counts.items():
+        stats["glyph_" + kind] = total
     return chapters, assets, dict(stats), dict(roles), catalog["book"]["title"]
 
 
@@ -236,8 +250,9 @@ def check_markdown(path, chapters, prefix):
                 return {"anchors": False}
             data = re.sub(r'(?m)^<a id="p\d+"></a>', '', data)
         def token(m):
-            return "@" + sha256(read(m[1])).hexdigest() + "@"
-        data = re.sub(r"!\[[^\]\n]*\]\(([^)\n]+)\)", token, data)
+            marker = m[1] if not prefix and re.search(r" \d{4,}\]$", m[1]) else ""
+            return marker + "@" + sha256(read(m[2])).hexdigest() + "@"
+        data = re.sub(r"!(\[[^\]\n]*\])\(([^)\n]+)\)", token, data)
         return check_plain(data, chapters, "md", prefix)
     if path.suffix.lower() == ".zip":
         with ZipFile(path) as z:
