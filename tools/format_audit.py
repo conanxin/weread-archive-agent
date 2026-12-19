@@ -44,6 +44,7 @@ class Chapter:
     txt: str = ""
     images: list = field(default_factory=list)
     boundaries: list = field(default_factory=list)
+    regions: list = field(default_factory=list)
     book_title: str = ""
     borders: list = field(default_factory=list)
     plate_indices: list = field(default_factory=list)
@@ -55,6 +56,7 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
     """Independent DOM traversal. Keep image anchors in the text comparison."""
     part = Chapter(ordinal)
     plain, md, txt = [], [], []
+    column_ids = itertools.count(1)
 
     def add(s):
         if s:
@@ -62,7 +64,12 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
             md.append(s)
             txt.append(s)
 
-    def visit(node, plate=False, paragraph=False):
+    def cursor():
+        # Project the same boundary into each representation. Only the
+        # lengths are used for diagnostics, never the surrounding prose.
+        return tuple(len(norm("".join(x))) for x in (plain, md, txt)) + (len(part.images),)
+
+    def visit(node, plate=False, paragraph=False, depth=0):
         classes = set(node.get("class", "").lower().split())
         if node.tag in ("div", "p", "figure", "figcaption"):
             if node.tag == "figcaption" or classes & {"imgdescript", "imgtitle", "caption"}:
@@ -74,10 +81,12 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
         if node.tag in ("script", "style", "noscript"):
             return
         border = node.tag == "div" and classes & {"border", "textborder"}
-        if border:
-            start = len(norm("".join(plain))), len(part.images)
-        if "data-wr-body" in node.attrib:
-            part.boundaries.append((node.get("data-wr-body"), len(norm("".join(plain))), len(part.images)))
+        role = container_role(node) if border else None
+        if role == "content":
+            column_number = next(column_ids)
+        marker = node.get("data-wr-body")
+        if border or marker is not None:
+            start = cursor()
         if is_image(node.tag):
             attrs = {k.rsplit("}", 1)[-1]: v for k, v in node.attrib.items()}
             target = local_member(name, reference(attrs))
@@ -118,11 +127,19 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
             txt.append("- ")
         add(node.text)
         for child in node:
-            visit(child, plate, paragraph)
+            visit(child, plate, paragraph, depth + 1)
             add(child.tail)
-        if border:
-            part.borders.append((container_role(node), *start,
-                                 len(norm("".join(plain))), len(part.images)))
+        if border or marker is not None:
+            end = cursor()
+            if marker is not None:
+                # A start alone cannot detect a closing tag moved before the last paragraph.
+                part.boundaries.append((marker, node.tag, depth, start[0], start[3], end[0], end[3]))
+                if marker.isdecimal() and len(marker) <= 8:
+                    part.regions.append(("body", int(marker), start, end))
+            if border:
+                part.borders.append((role, start[0], start[3], end[0], end[3]))
+                if role == "content":
+                    part.regions.append(("column", column_number, start, end))
 
     visit(body)
     part.text, part.md, part.txt = (norm("".join(x)) for x in (plain, md, txt))
@@ -185,6 +202,10 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 stats["generated_titles"] += 1
             item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
                            glyph_ids=glyph_ids, preserve=preserve, glyph_counts=glyph_counts)
+            if (count == 1 and not proof.get("column_bindings_sha256")
+                    and not path.with_suffix(".partial.epub").is_file()
+                    and any(role == "content" for role, *_ in item.borders)):
+                stats["unverified_column_bindings"] += 1
             def header(src):
                 with archive.open(local_member(name, src)) as fh:
                     return fh.read(262144)
@@ -198,13 +219,21 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 images = (e for e in original.iter() if is_image(e.tag))
                 item.plate_indices = [n for n, image in enumerate(images) if image in plan]
                 stats["full_page_images"] += len(item.plate_indices)
-            # Count the outermost contents once, including nested columns.
-            limit = -1
-            for role, begin, a, end, b in sorted(item.borders, key=lambda r: (r[2], -r[4])):
-                if role == "heading" or a < limit:
+            # Count outermost columns once even for nested text-only blocks
+            # with identical image indices. Adjacent columns are independent.
+            limit = (-1, -1)
+            for role, begin, a, end, b in sorted(item.borders, key=lambda r: (r[1], r[2], -r[3], -r[4])):
+                if role == "heading" or (begin, a) < limit:
                     continue
                 stats["column_images"] += b - a
-                limit = b
+                stats["column_characters"] += end - begin
+                limit = (end, b)
+            for marker, _, _, start, a, end, b in item.boundaries:
+                if marker != "1":
+                    stats["continuation_characters"] += end - start
+                    stats["continuation_images"] += b - a
+                    if end == start and b > a:
+                        stats["image_only_continuations"] += 1
             if (cover and len(original) >= 2 and original[0].get("class") == "bleed-pic"
                     and original[1].tag == "h1" and reason == "exact"
                     and not split_plate(original, row["chapter_title"])):
@@ -214,9 +243,13 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 original.insert(0, title)
                 reordered = observe(archive, name, original, i, labels=labels, assets=assets, indexed=True)
                 item.md, item.txt = reordered.md, reordered.txt
+                item.regions = reordered.regions
             if item.boundaries and count < 2:
                 raise ValueError("MISSING_MULTI_BODY_RECEIPT")
             chapters.append(item)
+    occurrences = Counter(key for c in chapters for key, _ in c.images)
+    stats["distinct_images"] = len(occurrences)
+    stats["repeated_image_references"] = sum(n - 1 for n in occurrences.values())
     for kind, total in glyph_counts.items():
         stats["glyph_" + kind] = total
     return chapters, assets, dict(stats), dict(roles), catalog["book"]["title"]
@@ -228,7 +261,15 @@ def text_differences(chapters, actual, field):
     for c in chapters:
         expected = getattr(c, field)
         if not actual.startswith(expected, pos):
-            return {"first_mismatch": c.ordinal}
+            mismatch = {"first_mismatch": c.ordinal}
+            if c.regions:
+                offset = next((i for i, (a, b) in enumerate(zip(expected, actual[pos:]))
+                               if a != b), min(len(expected), len(actual) - pos))
+                index = ("text", "md", "txt").index(field)
+                for kind, number, start, end in c.regions:
+                    if start[index] <= offset < end[index]:
+                        mismatch.setdefault(kind, number)
+            return mismatch
         pos += len(expected)
     return {"extra_text": True} if pos != len(actual) else {}
 
@@ -246,6 +287,13 @@ def check_epub(path, chapters):
             for key in ("text", "images", "boundaries", "borders"):
                 if getattr(expected, key) != getattr(got, key):
                     issues.setdefault(key, []).append(expected.ordinal)
+            if len(expected.images) == len(got.images) and expected.images != got.images:
+                for i, ((key, wanted), (actual, found)) in enumerate(zip(expected.images, got.images), 1):
+                    if key == actual and wanted != found:
+                        examples = issues.setdefault("image_positions", [])
+                        if len(examples) < 10:
+                            examples.append(dict(ordinal=expected.ordinal, image_index=i,
+                                                 expected_offset=wanted, actual_offset=found))
         return issues
 
 
@@ -256,12 +304,21 @@ def check_markdown(path, chapters, prefix):
             anchors = re.findall(r'(?m)^<a id="p(\d+)"></a>', data)
             if anchors != [str(c.ordinal) for c in chapters]:
                 return {"anchors": False}
-            data = re.sub(r'(?m)^<a id="p\d+"></a>', '', data)
+
         def token(m):
             marker = m[1] if not prefix and re.search(r" \d{4,}\]$", m[1]) else ""
             return marker + "@" + sha256(read(m[2])).hexdigest() + "@"
         data = re.sub(r"!(\[[^\]\n]*\])\(([^)\n]+)\)", token, data)
-        return check_plain(data, chapters, "md", prefix)
+        if prefix:
+            # Removing all anchors at once can hide a repeated image moved
+            # across a chapter boundary without changing the global stream.
+            sections = re.split(r'(?m)^<a id="p\d+"></a>', data)[1:]
+            for c, section in zip(chapters, sections, strict=True):
+                issues = check_plain(section, [c], "md", True)
+                if issues:
+                    return dict(issues, anchor=c.ordinal)
+            return {}
+        return check_plain(data, chapters, "md", False)
     if path.suffix.lower() == ".zip":
         with ZipFile(path) as z:
             if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
@@ -289,7 +346,7 @@ def check_plain(data, chapters, field, indexed):
 def check_pdf(path, chapters, assets):
     import fitz
     from tools.pdf_images import _inspect
-    from tools.pdf_layout import body_pages
+    from tools.pdf_layout import body_lines, check_image_positions
 
     class Images:
         def read(self, key):
@@ -297,12 +354,17 @@ def check_pdf(path, chapters, assets):
 
     refs = [(c.ordinal, n, key) for c in chapters for n, (key, _) in enumerate(c.images, 1)]
     with fitz.open(path) as doc:
-        pages, removed = body_pages(doc)
-        issues = text_differences(chapters, "".join(pages), "text")
+        lines, removed = body_lines(doc)
+        issues = text_differences(chapters, "\n".join(t for page in lines for t, _ in page), "text")
         report, _ = _inspect(Images(), doc, False, source_refs=refs)
         if report["issue_count"]:
             issues["images"] = report["issue_codes"]
             issues["image_examples"] = report["examples"]
+        positions = {"checked": 0, "bounded": 0}
+        if len(refs) == report["pdf_occurrences"]:
+            positions = check_image_positions(doc, lines, chapters)
+            if positions["mismatches"]:
+                issues["image_positions"] = positions
         targets = []
         scrolls = []
         index = 0
@@ -323,6 +385,7 @@ def check_pdf(path, chapters, assets):
                 if len(numbers) != 1:
                     issues.setdefault("split_scroll", []).append(dict(ordinal=ordinal, pages=numbers))
         return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"],
+                            position_checked=positions["checked"], position_bounded=positions["bounded"],
                             scroll_groups=len(scrolls), aspect_checked=report["aspect_checked"],
                             plate_width_fractions=widths)
 
@@ -349,7 +412,8 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
             checks[name] = dict(ok=False, error=type(exc).__name__)
     if not checks:
         raise ValueError("NO_FORMAT_SELECTED")
-    incomplete = any(stats.get(k) for k in ("missing_receipts", "missing_raw", "unverified_image_bindings"))
+    incomplete = any(stats.get(k) for k in ("missing_receipts", "missing_raw",
+                                              "unverified_image_bindings", "unverified_column_bindings"))
     passed = all(v["ok"] for v in checks.values()) and not incomplete
     return dict(status="FORMAT_AUDIT_PASS" if passed else "FORMAT_AUDIT_REVIEW",
                 formats=checks, roles=roles, source=stats, chapters=len(chapters),

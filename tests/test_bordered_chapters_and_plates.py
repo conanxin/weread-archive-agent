@@ -257,6 +257,80 @@ class CrossBook(unittest.TestCase):
             self.assertFalse(report["results"][0]["formats"]["md"])
             self.assertTrue(report["results"][1]["passed"])
 
+    def test_column_continuations_and_same_picture_in_two_editions(self):
+        body = "<p>" + "合成正文"*42 + "</p>"
+        pic = '<figure><img src="https://res.weread.qq.com/wrepub/r.png"/></figure>'
+        column = '<div class="border">甲<div class="border">乙</div>丙</div>'
+        split = ('<body>'+body+pic+'</body><body>'+column+pic+'</body><body>'+pic+'</body>')
+        with tempfile.TemporaryDirectory() as td:
+            a, _ = self.make(Path(td)/"a", "multi", split)
+            b, _ = self.make(Path(td)/"b", "one", "<body>"+body+pic+pic+"</body>")
+            report = check_books([a, b])
+            self.assertTrue(report["passed"], report)
+            first, second = [r["source"] for r in report["results"]]
+            self.assertEqual(first["column_characters"], 6)
+            self.assertEqual(first["continuation_characters"], 6)
+            self.assertEqual(first["continuation_images"], 4)
+            self.assertEqual(first["image_only_continuations"], 2)
+            self.assertEqual(first["repeated_image_references"], 5)
+            self.assertEqual(second["repeated_image_references"], 3)
+            self.assertNotIn("continuation_characters", second)
+
+            # Move only the closing tag, preserving every character, image and start marker.
+            path = a/"final/reading/book.epub"
+            with ZipFile(path) as src:
+                files = {n: src.read(n) for n in src.namelist()}
+            key = "OEBPS/text/chapter_0001.xhtml"
+            before = files[key]
+            # Keep a well-formed document. Move the last figure out of part 3.
+            prefix, marker, tail = before.partition(b'<div data-wr-body="3">')
+            self.assertTrue(marker)
+            figure, end, rest = tail.partition(b"</div>")
+            self.assertIn(b"<figure>", figure)
+            files[key] = prefix + marker + end + figure + rest
+            with ZipFile(path, "w") as out:
+                for name, value in files.items():
+                    out.writestr(name, value)
+            report = check_books([a, b])
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["results"][0]["formats"], {"epub": False, "md": True, "txt": True})
+            self.assertTrue(report["results"][1]["passed"])
+
+    def test_legacy_receipt_rebuilds_text_only_column_evidence(self):
+        raw = '<body><p>'+"合成正文"*42+'</p><div class="border">甲乙</div>丙</body>'
+        with tempfile.TemporaryDirectory() as td:
+            root, _ = self.make(Path(td), "columns", raw)
+            path = root/"chapters/0001.epub"
+            receipt = path.with_suffix(".bodies.json")
+            proof = json.loads(receipt.read_bytes())
+            proof.pop("column_bindings_sha256")
+            from tools.chapter_bodies import verify_single_images
+            self.assertFalse(verify_single_images(path, proof))
+            with ZipFile(path) as z:
+                inputs = {name:z.read(name) for name in z.namelist()}
+            with ZipFile(path,"w") as z:
+                for name, data in inputs.items():
+                    z.writestr(name, data.replace("乙</div>".encode(), "</div>乙".encode()))
+            with self.assertRaisesRegex(ValueError, "BODY_COLUMN_BINDING_MISMATCH"):
+                verify_single_images(path, proof)
+
+    def test_missing_legacy_column_evidence_is_reported_separately(self):
+        raw = '<body><div class="border"><p>'+"合成文字"*40+'</p></div></body>'
+        with tempfile.TemporaryDirectory() as td:
+            root, _ = self.make(Path(td), "missing", raw)
+            ep = root/"final/reading/book.epub"
+            base = root/"chapters/0001.epub"
+            base.with_suffix(".partial.epub").unlink()
+            self.assertEqual(audit(root, epub=ep)["status"], "FORMAT_AUDIT_PASS")
+            receipt = base.with_suffix(".bodies.json")
+            proof = json.loads(receipt.read_bytes())
+            proof.pop("column_bindings_sha256")
+            receipt.write_text(json.dumps(proof), encoding="utf-8")
+            result = audit(root, epub=ep)
+            self.assertTrue(result["formats"]["epub"]["ok"])
+            self.assertEqual(result["source"]["unverified_column_bindings"], 1)
+            self.assertEqual(result["status"], "FORMAT_AUDIT_REVIEW")
+
     def test_compound_repeated_across_chapters(self):
         markup = ('<body><p class="imgtitle"><img class="normal-img-h1" '
                   'src="https://res.weread.qq.com/wrepub/pair.png"/>' + '合成说明' * 40 + '</p></body>')

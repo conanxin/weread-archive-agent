@@ -242,27 +242,86 @@ def _without_title(markup):
                   count=1, flags=re.I | re.S)
 
 
+def column_digest(markup):
+    """Bind every border to its text, extent and non-note image interval."""
+    from tools.source_parity_audit import BodyText, _NOTE_WRAPPER
+
+    class Columns(BodyText):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.events = []
+            self.images = 0
+
+        def handle_starttag(self, tag, attrs):
+            super().handle_starttag(tag, attrs)
+            if not self.in_body or self.skip:
+                return
+            data = dict(attrs)
+            if tag == "div":
+                classes = set((data.get("class") or "").split())
+                if classes & {"border", "textborder"} and "data-wr-body" not in data:
+                    pos = len(self.parts)
+                    self.stack.append(pos)
+                    self.events.append(("open", self.text_offset(), self.images))
+                else:
+                    self.stack.append(None)
+            if is_image(tag):
+                if reference(data).lower().split("?")[0].endswith("note.png"):
+                    alt = (data.get("alt") or "").strip()
+                    self.parts.append(alt if alt.lower() not in {"", "image", "note", "icon"} else "〔注〕")
+                else:
+                    self.images += 1
+
+        def text_offset(self):
+            return len("".join(unicodedata.normalize("NFC", "".join(self.parts)).split()))
+
+        def handle_endtag(self, tag):
+            if tag == "div" and self.in_body and not self.skip and self.stack:
+                start = self.stack.pop()
+                if start is not None:
+                    self.events.append(("close", self.text_offset(), self.images,
+                                        _digest("".join(self.parts[start:]))))
+            super().handle_endtag(tag)
+
+    parser = Columns()
+    parser.feed(_NOTE_WRAPPER.sub(r"\1\2\3", markup))
+    parser.close()
+    if any(v is not None for v in parser.stack):
+        raise ValueError("BODY_UNCLOSED_COLUMN")
+    return _digest(repr(parser.events))
+
+
 def check_bindings(markup, proof):
+    content = _without_title(markup)
     expected = proof.get("image_bindings_sha256")
-    if expected and binding_digest(_without_title(markup)) != expected:
+    if expected and binding_digest(content) != expected:
         raise ValueError("BODY_IMAGE_BINDING_MISMATCH")
+    columns = proof.get("column_bindings_sha256")
+    if columns and column_digest(content) != columns:
+        raise ValueError("BODY_COLUMN_BINDING_MISMATCH")
 
 
 def verify_single_images(path, proof):
-    """New receipts work offline. For older books use the untouched raw checkpoint."""
+    """Also verify text-only columns, even when there are no images."""
     from tools.source_parity_audit import _chapter_xhtml
-    if not proof.get("non_note_images") or path.with_suffix(".txt-fallback.partial.epub").exists():
+    if path.with_suffix(".txt-fallback.partial.epub").exists():
         return False
-    if not proof.get("image_bindings_sha256"):
-        raw = path.with_suffix(".partial.epub")
-        if not raw.is_file():
-            return False
-        original = image_evidence(_without_title(_chapter_xhtml(raw)))
-        if original["image_order_sha256"] != proof.get("image_order_sha256"):
-            raise ValueError("BODY_IMAGE_MISMATCH")
-        proof = original
-    check_bindings(_chapter_xhtml(path), proof)
-    return True
+    images = bool(proof.get("non_note_images"))
+    raw = path.with_suffix(".partial.epub")
+    if raw.is_file() and ("column_bindings_sha256" not in proof or
+                          (images and not proof.get("image_bindings_sha256"))):
+        content = _without_title(_chapter_xhtml(raw))
+        if images and not proof.get("image_bindings_sha256"):
+            original = image_evidence(content)
+            if original["image_order_sha256"] != proof.get("image_order_sha256"):
+                raise ValueError("BODY_IMAGE_MISMATCH")
+            proof = dict(proof, image_bindings_sha256=original["image_bindings_sha256"])
+        if "column_bindings_sha256" not in proof:
+            proof = dict(proof, column_bindings_sha256=column_digest(content))
+    if proof.get("image_bindings_sha256") or proof.get("column_bindings_sha256"):
+        check_bindings(_chapter_xhtml(path), proof)
+    return images and bool(proof.get("image_bindings_sha256"))
 
 
 def image_evidence(source):
@@ -272,6 +331,7 @@ def image_evidence(source):
     if independent is not None and independent != images:
         raise ValueError("BODY_IMAGE_TRAVERSAL_MISMATCH")
     return {"image_bindings_sha256": binding_digest(source),
+            "column_bindings_sha256": column_digest(source),
             "image_order_sha256": _digest("\0".join(images)),
             "non_note_images": sum(not url.lower().split("?")[0].endswith("note.png")
                                    for url in images)}
@@ -369,6 +429,8 @@ def verify_parts(markup, proof, *, raw):
             fields = ["characters", "digest", "non_note_images"]
             if "image_bindings_sha256" in expected[i]:
                 fields.append("image_bindings_sha256")
+            if "column_bindings_sha256" in expected[i]:
+                fields.append("column_bindings_sha256")
             if raw:
                 fields.append("image_order_sha256")
             if any(got[k] != expected[i][k] for k in fields):

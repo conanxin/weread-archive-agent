@@ -32,6 +32,8 @@ def check_books(books, *, pdf=False):
                 widths = result.get("plate_width_fractions", [])
                 row.update(pages=result.get("pages"), checked_plates=len(widths),
                            aspect_checked=result.get("aspect_checked"), scroll_groups=result.get("scroll_groups"),
+                           position_checked=result.get("position_checked"),
+                           position_bounded=result.get("position_bounded"),
                            pdf_issues=result.get("issues", {}),
                            min_plate_width=min(widths, default=None),
                            plate_issues=result.get("issues", {}).get("plate_layout", []))

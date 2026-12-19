@@ -576,8 +576,11 @@ def split_plate(nodes, title):
         if any(n.tag.rsplit("}", 1)[-1] != "span" or len(n) or set(n.attrib) - {"id"}
                for line in lines for n in line):
             return False
-    elif tags == ["p", "h1", "p", "h1"] and classes == [
-            {"bleed-pic"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}, {"title"}]:
+    elif (tags == ["p", "h1", "p", "h1"] and classes[0] == {"bleed-pic"}
+          and classes[1] in ({"firstTitle"}, {"firstTitle", "sigil_not_in_toc"})
+          and classes[2:] == [{"bleed-pic1"}, {"title"}]):
+        # Some editions omit the TOC hint. Both lines and both image-only
+        # plates must still pass the checks below, including the full title.
         plates, lines = parts[::2], parts[1::2]
         if any(len(n) for n in lines):
             return False

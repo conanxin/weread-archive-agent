@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from tools.catalog_snapshot import load_provider
 from tools.chapter_bodies import (MarkupConflict, check_bindings, evidence, image_evidence, merge_bodies,
-                                  require_receipt, verify_checkpoint, verify_written)
+                                  require_receipt, verify_checkpoint, verify_single_images, verify_written)
 from tools.checkpoint_queue import queue_report
 
 GOOD_EPUB = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED"
@@ -137,6 +137,7 @@ def _error_code(exc: Exception) -> str:
     for code in (
         "BODY_DUPLICATE_ID_REFERENCED", "BODY_ATTRIBUTE_CONFLICT", "BODY_UNSAFE_ATTRIBUTE",
         "BODY_REPAIR_MISMATCH", "MISSING_MULTI_BODY_RECEIPT", "BODY_IMAGE_TRAVERSAL_MISMATCH",
+        "BODY_COLUMN_BINDING_MISMATCH", "BODY_UNCLOSED_COLUMN",
         "BODY_IMAGE_BINDING_MISMATCH", "BODY_PART", "BODY_NESTED_MARKER", "BODY_ORDER_MISMATCH", "BODY_BOUNDARY_INVALID",
         "BODY_TRAILING_CONTENT", "BODY_STRUCTURE_INVALID", "BODY_DUPLICATE_ID", "BODY_IMAGE_MISMATCH", "BODY_TEXT_MISMATCH",
         "IMAGE_ASSETS_INCOMPLETE", "CONTENT_SUSPICIOUS", "TXT_FALLBACK_INCOMPLETE", "STRUCTURE_INCOMPLETE",
@@ -256,6 +257,8 @@ def _resume_or_capture(
             else:
                 require_receipt(raw, record)
                 require_receipt(final, record)
+                if record.get("bodies"):
+                    verify_single_images(final, record)
             saved_fallback = raw.with_name(f"{ordinal:04d}.txt-fallback.partial.epub")
             return final, checked, True, ("txt_fallback" if saved_fallback.is_file() else "epub")
         raise ValueError(code or "STRUCTURE_INCOMPLETE")
