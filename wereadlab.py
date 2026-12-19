@@ -710,6 +710,13 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    cross = sub.add_parser("screen-cross", help="按逐屏回执用两个本机 OCR 引擎复核差异")
+    cross.add_argument("--book-dir", type=Path, required=True)
+    cross.add_argument("--ordinals", type=int, nargs="+", required=True)
+    cross.add_argument("--extra", nargs=2, type=int, action="append", metavar=("ORDINAL", "OFFSET"))
+    cross.add_argument("--glyph-check", action="store_true")
+    cross.add_argument("--live", action="store_true", required=True)
+    cross.add_argument("--json", action="store_true")
     batch_ocr = sub.add_parser("screen-book", help="Windows 中文 OCR 全书逐屏核验与续跑")
     batch_ocr.add_argument("--book-dir", type=Path, required=True)
     batch_ocr.add_argument("--ordinals", type=int, nargs="+")
@@ -745,6 +752,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "screen-cross":
+        from tools.screen_cross import review
+        try:
+            data = review(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
+                          git_commit(UPSTREAM), args.ordinals, args.extra or (), args.glyph_check)
+        except Exception as exc:
+            data = result("CROSS_INCOMPLETE", error=type(exc).__name__)
     elif args.command == "screen-book":
         from tools.screen_book import audit_book
         data = audit_book(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
@@ -1064,7 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

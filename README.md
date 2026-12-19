@@ -55,6 +55,20 @@ python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --js
 - 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
 - FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
 
+### Windows 逐屏差异复核
+
+先用 screen-book 建立回执。选取有识别差异的目录项，复用原登录状态重新访问在线画面，可能改变阅读进度。需要 Windows 中文 OCR、Playwright Chromium 和 rapidocr-onnxruntime。可选高清比对还需要 Pillow 和微软雅黑。
+
+```powershell
+python wereadlab.py screen-cross --book-dir $book --ordinals 3 10 --live --json
+python wereadlab.py screen-cross --book-dir $book --ordinals 3 --extra 3 120 --glyph-check --live --json
+```
+
+- 默认检查所选各项的 RECOGNITION_VARIANT。可重复指定 --extra 目录序号 起点，起点取原回执 spans 的 local_offset，从 1 起算。示例数字须替换为实际值。章节摘要、在线元数据或布局不符时停止该项核验。每项结果另存为 screen-checks/NNNN.cross.json，重跑会更新该项结果。
+- Windows OCR 定位邻近行，RapidOCR 独立读取裁剪后的像素。短区域未命中会放大重试。连续匹配须覆盖整个目标及至少 8 个额外规范化字符，且匹配串在原章和识别结果中都唯一。分别标明 BOTH_MATCH、WINDOWS_MATCH、RAPID_MATCH，字符命中总数不能代替连续匹配。
+- --glyph-check 只为 VISUAL_REVIEW 另取双倍像素画面，按 42 像素微软雅黑查找同一行的有序字形。ORDERED_SHAPES 允许标点间隔，可能漏掉插字。跨行、不同字号或字体都可能无法定位。可另用 rank_glyphs 对指定字框和多字体候选做局部比较。相关系数只作复核依据，不代表正确率。
+- CROSS_OPTICAL_MATCH 表示每段至少一个引擎连续匹配。CROSS_REVIEW 表示仍有待复核段，CROSS_INCOMPLETE 表示检查不完整，后两者退出码为 2。只记录位置和指标，不保存截图、识别正文或自动改写原章。
+
 ### Windows 全书逐屏 OCR 与断点续跑
 
 在家中电脑的 Windows 环境运行，需已安装简体中文 OCR 语言包、Windows PowerShell 和 Playwright Chromium。命令会使用原有登录会话打开阅读页，可能改变阅读进度。图书目录必须对应已完成采集的队列。
