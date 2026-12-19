@@ -127,13 +127,71 @@ def _digest(text):
     return sha256(text.encode("utf-8")).hexdigest()
 
 
+def binding_digest(markup):
+    """Bind each displayed non-note image to its position across the path rewrite.
+
+    The repairer names fetched images after the first 20 hex digits of the URL
+    hash. Local assets keep their path. No URLs or source text enter the receipt.
+    """
+    from tools.cached_source_parity import read_body
+    from tools.source_parity_audit import _NOTE_WRAPPER
+    markup = _NOTE_WRAPPER.sub(r"\1\2\3", markup)
+    rows = []
+    added = 0
+    for image in read_body(markup).images:
+        path = image["src"].strip()
+        if path.lower().split("?")[0].endswith("note.png"):
+            alt = image["alt"].strip()
+            if alt.lower() not in {"", "image", "note", "icon"}:
+                added += len("".join(unicodedata.normalize("NFC", alt).split()))
+            else:
+                added += len("〔注〕")
+            continue
+        key = re.fullmatch(r"(?:.*/)?wr_([a-f0-9]{20})[.][a-z0-9]+", path)
+        if path.startswith(("https://", "http://")):
+            identity = sha256(path.encode()).hexdigest()[:20]
+        else:
+            identity = key[1] if key else path
+        rows.append(f"{image['border']}:{image['offset'] + added}:{identity}")
+    return sha256("\0".join(rows).encode()).hexdigest()
+
+
+def _without_title(markup):
+    return re.sub(r"(<body\b[^>]*>\s*)<h1>.*?</h1>", r"\1", markup,
+                  count=1, flags=re.I | re.S)
+
+
+def check_bindings(markup, proof):
+    expected = proof.get("image_bindings_sha256")
+    if expected and binding_digest(_without_title(markup)) != expected:
+        raise ValueError("BODY_IMAGE_BINDING_MISMATCH")
+
+
+def verify_single_images(path, proof):
+    """New receipts work offline. For older books use the untouched raw checkpoint."""
+    from tools.source_parity_audit import _chapter_xhtml
+    if not proof.get("non_note_images") or path.with_suffix(".txt-fallback.partial.epub").exists():
+        return False
+    if not proof.get("image_bindings_sha256"):
+        raw = path.with_suffix(".partial.epub")
+        if not raw.is_file():
+            return False
+        original = image_evidence(_without_title(_chapter_xhtml(raw)))
+        if original["image_order_sha256"] != proof.get("image_order_sha256"):
+            raise ValueError("BODY_IMAGE_MISMATCH")
+        proof = original
+    check_bindings(_chapter_xhtml(path), proof)
+    return True
+
+
 def image_evidence(source):
     parts = BodyScan(source).parts
     images = [url for part in parts for url in part["images"]]
     independent = xml_images(source)
     if independent is not None and independent != images:
         raise ValueError("BODY_IMAGE_TRAVERSAL_MISMATCH")
-    return {"image_order_sha256": _digest("\0".join(images)),
+    return {"image_bindings_sha256": binding_digest(source),
+            "image_order_sha256": _digest("\0".join(images)),
             "non_note_images": sum(not url.lower().split("?")[0].endswith("note.png")
                                    for url in images)}
 
@@ -155,14 +213,14 @@ def verify_written(epub, proof, *, raw):
         raise ValueError("BODY_STRUCTURE_INVALID")
     if raw:
         # Before repair both documents still contain note icons and their alt.
-        markup = re.sub(r"(<body\b[^>]*>\s*)<h1>.*?</h1>", r"\1", markup,
-                        count=1, flags=re.I | re.S)
+        markup = _without_title(markup)
         if evidence(markup)["image_order_sha256"] != proof["image_order_sha256"]:
             raise ValueError("BODY_IMAGE_MISMATCH")
     elif len(parts[0]["images"]) < proof["non_note_images"]:
         raise ValueError("BODY_IMAGE_MISMATCH")
     if _digest(normalized_body(markup, exported=not raw)) != proof["text_sha256"]:
         raise ValueError("BODY_TEXT_MISMATCH")
+    check_bindings(original, proof)
     return verify_parts(original, proof, raw=raw)
 
 
@@ -185,6 +243,11 @@ def split_written(markup):
         raise ValueError("BODY_STRUCTURE_INVALID")
     for node in body.iter():
         node.tag = node.tag.rsplit("}", 1)[-1]
+        # ElementTree may serialize xlink:href as ns0:href. The per-part
+        # projection needs the same image reference as the original parser.
+        xlink = "{http://www.w3.org/1999/xlink}href"
+        if is_image(node.tag) and xlink in node.attrib and "href" not in node.attrib:
+            node.set("href", node.attrib.pop(xlink))
     groups = [body.text or ""]
     marked = False
     for node in body:
@@ -211,8 +274,7 @@ def split_written(markup):
 def verify_parts(markup, proof, *, raw):
     if len(proof["bodies"]) < 2:
         return
-    content = re.sub(r"(<body\b[^>]*>\s*)<h1>.*?</h1>", r"\1", markup,
-                     count=1, flags=re.I | re.S)
+    content = _without_title(markup)
     segments = split_written(content)
     expected = proof.get("parts")
     if len(segments) != len(proof["bodies"]) or (expected is not None and len(expected) != len(segments)):
@@ -224,6 +286,8 @@ def verify_parts(markup, proof, *, raw):
         old = proof["bodies"][i]
         if expected is not None:
             fields = ["characters", "digest", "non_note_images"]
+            if "image_bindings_sha256" in expected[i]:
+                fields.append("image_bindings_sha256")
             if raw:
                 fields.append("image_order_sha256")
             if any(got[k] != expected[i][k] for k in fields):
@@ -242,7 +306,8 @@ def verify_checkpoint(path, proof):
     raw = path.with_suffix(".partial.epub")
     if raw.is_file():
         original = verify_written(raw, proof, raw=True)
-        if "parts" not in proof:
-            proof = dict(proof, parts=original)
+        # Original was validated against any available per-part proof above.
+        # Its observed bindings also cover legacy records without anchor hashes.
+        proof = dict(proof, parts=original)
     verify_written(path, proof, raw=False)
     return raw.is_file()

@@ -1,0 +1,233 @@
+"""Offline illustrated-book regression. All text, bitmaps and PDFs are synthetic."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+import fitz
+from PIL import Image
+
+import wereadlab
+from test_chapter_worker import BOOK_ID, run
+from test_reading_fidelity import MultiProvider
+from tools.catalog_snapshot import build_catalog, save_catalog
+from tools.chapter_bodies import binding_digest, evidence, merge_bodies, verify_parts
+from tools.checkpoint_queue import init_queue
+from tools.cross_book_regression import check_books
+from tools.format_audit import audit, observe, xml_body
+from tools.heading_rules import reading_heading
+from tools.inline_glyphs import inline_candidate
+from tools.plate_layout import apply_plates, audit_drawings
+from tools.reading_toc import ReadingTOC
+from tools.repair_epub_images import repair_epub_images
+
+
+def png(w=720, h=960):
+    out = io.BytesIO()
+    Image.new("RGB", (w, h), "blue").save(out, format="PNG")
+    return out.getvalue()
+
+
+class Borders(unittest.TestCase):
+    group = ('<div class="layout border"><div><h2 id="a" class="title-l fourthTitle">'
+             '<span>山</span></h2><h2 class="secondTitle">河</h2></div></div>')
+
+    def test_only_generated_heading_removed_and_toc_uses_first_anchor(self):
+        body = '<body><h1>山河</h1>' + self.group + '<p>后文</p></body>'
+        clean, reason = reading_heading(body, catalog_title="山 河")
+        self.assertEqual(reason, "exact")
+        self.assertEqual(clean, body.replace("<h1>山河</h1>", ""))
+        toc = ReadingTOC()
+        toc.add(1, clean, "山河")
+        self.assertEqual(toc.links, [(1, "山河", "text/chapter_0001.xhtml#a")])
+
+    def test_same_class_with_content_after_inner_div_keeps_heading(self):
+        for tail in ('<p>山河</p>', '<div><img src="nested.png"/></div>', '附记'):
+            markup = '<body><h1>山河</h1>' + self.group[:-6] + tail + '</div></body>'
+            self.assertEqual(reading_heading(markup, catalog_title="山河")[0], markup)
+
+    def test_disagreeing_labels_and_unrecognized_structures_are_preserved(self):
+        raw = '<body><h1>山河</h1>' + self.group + '</body>'
+        for item in (raw.replace("山河", "别名"), raw.replace("layout", "textborder"),
+                     raw.replace("<span>", '<span class="note">'), raw.replace("河</h2>", "川</h2>")):
+            self.assertEqual(reading_heading(item, catalog_title="山河")[0], item)
+
+    def test_crossing_border_without_changing_text_offset(self):
+        with ZipFile(io.BytesIO(), "w") as z:
+            z.writestr("a.png", png())
+            pic = '<figure><a><img src="a.png"/></a></figure>'
+            def read(inside, outside):
+                body = xml_body('<html><body><div class="border"><p>甲</p>' + inside +
+                                '</div>' + outside + '<p>乙</p></body></html>')
+                return observe(z, "c.xhtml", body, 1)
+            a, b = read(pic, ""), read("", pic)
+            self.assertEqual((a.text, a.images), (b.text, b.images))
+            self.assertNotEqual(a.borders, b.borders)
+            column = '<div class="border"><p>甲</p>'
+            self.assertNotEqual(binding_digest('<body>' + column + pic + '</div></body>'),
+                                binding_digest('<body>' + column + '</div>' + pic + '</body>'))
+
+
+class ImageBindings(unittest.TestCase):
+    def test_note_expansion_does_not_move_image(self):
+        raw = '<body>甲<img src="Images/note.png" alt="注释"/><img src="a.png"/></body>'
+        fixed = '<body>甲<span class="weread-note-marker">〔注：注释〕</span><img src="a.png"/></body>'
+        self.assertEqual(binding_digest(raw), binding_digest(fixed))
+        self.assertNotEqual(binding_digest(raw), binding_digest(fixed.replace("注释", "注")))
+
+    def test_namespaced_svg_in_second_part(self):
+        raw = ('<body>甲</body><body><svg xmlns:xlink="http://www.w3.org/1999/xlink">'
+               '<image xlink:href="a.png"/></svg></body>')
+        verify_parts(merge_bodies(raw)[0], evidence(raw), raw=True)
+
+    def test_same_count_and_order_different_offsets(self):
+        repeated = '<figure><a><img src="a.png"/></a></figure>' * 2
+        a = '<body>甲' + repeated + '乙</body>'
+        b = '<body>甲乙' + repeated + '</body>'
+        self.assertNotEqual(binding_digest(a), binding_digest(b))
+        self.assertEqual(binding_digest(a), binding_digest(a.replace("甲", "甲\n ")))
+
+    def test_swap_two_image_only_segments_including_svg(self):
+        a = '<body><div><svg><image href="a.png"/></svg></div></body>'
+        b = a.replace("a.png", "b.png")
+        proof = evidence(a + b)
+        verify_parts(merge_bodies(a + b)[0], proof, raw=False)
+        with self.assertRaisesRegex(ValueError, "BODY_PART_MISMATCH_1"):
+            verify_parts(merge_bodies(b + a)[0], proof, raw=False)
+
+    def test_slightly_larger_caption_glyph_does_not_admit_plates(self):
+        attrs = {"class": "normal-img-h1"}
+        for w, h in ((125, 132), (112, 121)):
+            data = png(w, h)
+            self.assertTrue(inline_candidate(attrs, header=data, inside_text=True))
+            self.assertFalse(inline_candidate({}, header=data, inside_text=True))
+            self.assertFalse(inline_candidate(attrs, header=data, inside_text=True, plate=True))
+            self.assertFalse(inline_candidate(attrs, header=data))
+        self.assertFalse(inline_candidate(attrs, header=png(), inside_text=True))
+
+
+class FullPageTables(unittest.TestCase):
+    image = """<div id="pic"><img title=" style='quoted'" style="width:45%" src="a.png"/></div>"""
+
+    def test_keeps_caption_with_next_image_and_preserves_original_attributes(self):
+        body = ('<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>附录</h1>' +
+                self.image + '<p>续表</p>\n' + self.image.replace("pic", "next") +
+                '<p class="img-note-c">说明</p></body></html>')
+        changed, total = apply_plates(body, "附录", lambda _: png())
+        self.assertEqual(total, 2)
+        root = xml_body(changed)
+        self.assertIn("page-break-before:always", root[2].get("style"))
+        self.assertIn("page-break-after:avoid", root[2].get("style"))
+        self.assertEqual(root[1][0].get("title"), " style='quoted'")
+        self.assertEqual(root[3].get("id"), "next")
+        self.assertEqual("".join(root.itertext()), "".join(xml_body(body).itertext()))
+        for im in root.iter("img"):
+            self.assertIn("width:100% !important", im.get("style"))
+            self.assertIn("height:auto", im.get("style"))
+
+    def test_skip_prose_strips_small_images_and_ordinary_illustrations(self):
+        for title, extra, data in (("名录", "<p>介绍</p>", png()), ("名录", "", png(720, 15)),
+                                   ("名录", "", png(100, 120)), ("图版", "", png())):
+            body = "<body>" + extra + self.image + "</body>"
+            self.assertEqual(apply_plates(body, title, lambda _: data), (body, 0))
+
+    def test_tall_scan_reserves_space_for_title(self):
+        body = "<body>" + self.image + "</body>"
+        out, count = apply_plates(body, "年表", lambda _: png(720, 1440))
+        self.assertEqual(count, 1)
+        self.assertIn("width:70% !important", out)
+
+    def test_only_the_forced_tall_image_in_a_separate_part_is_resized(self):
+        body = ('<body><p>正文<img src="inline"/></p><div data-wr-body="2">'
+                '<div class="bodyPic" style="page-break-before:always;">'
+                '<img src="tall"/></div></div></body>')
+        changed, count = apply_plates(body, "前言", lambda _: png(330, 516))
+        self.assertEqual(count, 1)
+        self.assertIn('正文<img src="inline"/>', changed)
+        self.assertIn('width:95% !important', changed)
+        for other in (body.replace("always", "auto"), body.replace("tall\"/>", 'tall"/>图注')):
+            self.assertEqual(apply_plates(other, "前言", lambda _: png(330, 516)), (other, 0))
+
+    def test_actual_pdf_bounding_boxes(self):
+        image = png()
+        cases = [((80, 60, 530, 660), None), ((80, 60, 380, 460), "UNDERSIZED"),
+                 ((80, 60, 530, 460), "DISTORTED"), ((160, 60, 610, 660), "CLIPPED")]
+        for bbox, expected in cases:
+            with self.subTest(bbox=bbox), fitz.open() as doc:
+                page = doc.new_page(width=600, height=840)
+                page.insert_image(bbox, stream=image, keep_proportion=False)
+                issues, widths = audit_drawings(doc, [(0, 1, (720, 960))])
+                self.assertEqual([r["kind"] for r in issues], [expected] if expected else [])
+                self.assertEqual(widths, [round((bbox[2] - bbox[0]) / 600, 4)])
+
+    def test_shared_page_and_missing_repeat(self):
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=840)
+            for y in (10, 420):
+                page.insert_image((80, y, 530, y + 300), stream=png(900, 600))
+            issues, _ = audit_drawings(doc, [(i, 2, (900, 600)) for i in range(3)])
+            self.assertEqual([r["kind"] for r in issues], ["SHARED_PAGE", "MISSING_DRAW"])
+
+
+class CrossBook(unittest.TestCase):
+    def make(self, root, identity, markup):
+        directory = root / "library" / identity
+        directory.mkdir(parents=True)
+        cat, db, cookie = directory / "catalog.json", directory / "chapters.sqlite", root / "cookies.txt"
+        cookie.write_text("synthetic test", encoding="utf-8")
+        provider = MultiProvider()
+        provider.markup = markup
+        save_catalog(build_catalog(provider.chapters, title="合成测试书", author="作者",
+                                   book_id=BOOK_ID, reader_id=identity, upstream_sha="pinned"), cat)
+        init_queue(cat, db)
+
+        def repair(src, dst, **kwargs):
+            return repair_epub_images(src, dst, downloader=lambda _: (png(), ".png", "image/png"))
+
+        result = run(provider, cat, db, cookie, limit=2, repairer=repair)
+        self.assertEqual(result["complete"], 2, result.get("failures"))
+        with redirect_stdout(io.StringIO()) as buf:
+            wereadlab.main(["book", "assemble", "--db", str(db), "--reading-edition",
+                            "--format", "epub", "--format", "md", "--format", "txt", "--json"])
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["format_audit"]["status"], "FORMAT_AUDIT_PASS", report)
+        return directory, report
+
+    def test_unsigned_legacy_single_needs_original_image_evidence(self):
+        raw = '<body><p>' + "合成正文" * 42 + '</p><img src="https://res.weread.qq.com/wrepub/a.png"/></body>'
+        with tempfile.TemporaryDirectory() as td:
+            directory, _ = self.make(Path(td), "legacy", raw)
+            receipt = directory / "chapters/0001.bodies.json"
+            proof = json.loads(receipt.read_bytes())
+            proof.pop("image_bindings_sha256")
+            receipt.write_text(json.dumps(proof), encoding="utf-8")
+            epub = directory / "final/reading/book.epub"
+            self.assertEqual(audit(directory, epub=epub)["status"], "FORMAT_AUDIT_PASS")
+            (directory / "chapters/0001.partial.epub").unlink()
+            report = audit(directory, epub=epub)
+            self.assertEqual(report["source"]["unverified_image_bindings"], 1)
+            self.assertEqual(report["status"], "FORMAT_AUDIT_REVIEW")
+
+    def test_different_books_real_assemblies_and_damage_isolation(self):
+        text = "<p>" + "合成正文" * 42 + "</p>"
+        figure = '<div><figure><a><img src="https://res.weread.qq.com/wrepub/a.png"/></a></figure></div>'
+        with tempfile.TemporaryDirectory() as td:
+            a, report = self.make(Path(td)/"a", "alpha", '<body><div class="border">' + text +
+                                  figure + '</div></body><body>' + figure + '</body>')
+            self.assertEqual(len(report["source_bodies"]["image_only_parts"]), 2)
+            self.assertEqual(report["format_audit"]["source"]["column_images"], 2)
+            b, _ = self.make(Path(td)/"b", "beta", '<body>' + text + figure + '</body>')
+            result = check_books([a, b])
+            self.assertTrue(result["passed"], result)
+            self.assertFalse(check_books([a, b], pdf=True)["passed"])
+            for ext in ("md", "txt"):
+                p = a / ("final/reading/book/fulltext." + ext)
+                p.write_text(p.read_text("utf-8").replace("合成正文", "", 1), "utf-8")
+            result = check_books([a, b])
+            self.assertFalse(result["passed"])
+            for fmt in ("md", "txt"):
+                self.assertFalse(result["results"][0]["formats"][fmt])
+            self.assertTrue(result["results"][1]["passed"])

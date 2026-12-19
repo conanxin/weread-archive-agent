@@ -66,6 +66,11 @@ def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
     for label in ("s-pic", "h-pic", "gaiji", "inline-glyph", "rare-char"):
         if label in classes:
             return label
+    # Some caption glyph scans just exceed the general 120px limit. Keep the
+    # wider range specific to this inline style, not ordinary small diagrams.
+    if ("normal-img-h1" in classes and inside_text and size and 12 <= min(size)
+            and max(size) <= 160 and .52 <= w / h <= 1.6):
+        return "normal-img-h1"
     if "inline" in classes and inside_text and size and 10 <= min(size) and max(size) <= 128:
         return "inline"
     style = (attrs.get("style") or "").lower()
