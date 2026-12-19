@@ -243,6 +243,7 @@ def audit(root, cookie, script, revision, ordinal, limit=60):
     stage = "INPUT"
     try:
         catalog, selected, rows = checked_book(root, [ordinal])
+        report["catalog_sha256"] = sha256((root / "catalog.json").read_bytes()).hexdigest()
         book = catalog["book"]
         if not 1 <= limit <= 120 or not revision or catalog["upstream_sha"] != revision:
             raise ValueError()

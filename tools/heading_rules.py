@@ -576,7 +576,9 @@ def split_plate(nodes, title):
         if any(n.tag.rsplit("}", 1)[-1] != "span" or len(n) or set(n.attrib) - {"id"}
                for line in lines for n in line):
             return False
-    elif (tags == ["p", "h1", "p", "h1"] and classes[0] == {"bleed-pic"}
+    elif (tags == ["p", "h2", "p", "h2"] and classes == [
+            {"bleed-pic"}, {"secondTitle", "title-c"}, {"bleed-pic1"}, {"title", "sigil_not_in_toc"}]
+          or tags == ["p", "h1", "p", "h1"] and classes[0] == {"bleed-pic"}
           and classes[1] in ({"firstTitle"}, {"firstTitle", "sigil_not_in_toc"})
           and classes[2:] == [{"bleed-pic1"}, {"title"}]):
         # Some editions omit the TOC hint. Both lines and both image-only
@@ -691,6 +693,13 @@ def container_role(group):
     if (tag(group) != "div" or len(tokens & {"border", "textborder"}) != 1
             or not len(group) or (group.text or "").strip() or "data-wr-body" in group.attrib):
         return "content"
+    if tokens == {"textborder"} and all(
+            tag(n) == "h3" and not len(n) and (n.text or "").strip()
+            and not (n.tail or "").strip() for n in group):
+        spec = [set(n.get("class", "").split()) for n in group]
+        if spec in ([{"secondTitle"}], [{"thirdTitle"}],
+                    [{"fourthTitle", "title-l"}, {"thirdTitle", "sigil_not_in_toc"}]):
+            return "heading"
     group = _lines(group)
     if not len(group):
         return "content"

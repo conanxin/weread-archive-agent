@@ -9,6 +9,8 @@ import re
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from tools.audit_coverage import reconcile
+from tools.region_audit import RegionAudit, raw_note_match
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.cached_source_parity import local_member, visible_text as norm
 from tools.chapter_bodies import require_receipt, verify_checkpoint, verify_single_images
@@ -49,6 +51,7 @@ class Chapter:
     borders: list = field(default_factory=list)
     plate_indices: list = field(default_factory=list)
     scrolls: list = field(default_factory=list)
+    raw_notes_ok: bool = True
 
 
 def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None,
@@ -57,6 +60,7 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
     part = Chapter(ordinal)
     plain, md, txt = [], [], []
     column_ids = itertools.count(1)
+    note_ids = itertools.count(1)
 
     def add(s):
         if s:
@@ -84,8 +88,11 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
         role = container_role(node) if border else None
         if role == "content":
             column_number = next(column_ids)
+        note = node.tag == "span" and "weread-note-marker" in classes
+        if note:
+            note_number = next(note_ids)
         marker = node.get("data-wr-body")
-        if border or marker is not None:
+        if note or border or marker is not None:
             start = cursor()
         if is_image(node.tag):
             attrs = {k.rsplit("}", 1)[-1]: v for k, v in node.attrib.items()}
@@ -129,8 +136,10 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
         for child in node:
             visit(child, plate, paragraph, depth + 1)
             add(child.tail)
-        if border or marker is not None:
+        if note or border or marker is not None:
             end = cursor()
+            if note:
+                part.regions.append(("note", note_number, start, end))
             if marker is not None:
                 # A start alone cannot detect a closing tag moved before the last paragraph.
                 part.boundaries.append((marker, node.tag, depth, start[0], start[3], end[0], end[3]))
@@ -202,6 +211,9 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 stats["generated_titles"] += 1
             item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
                            glyph_ids=glyph_ids, preserve=preserve, glyph_counts=glyph_counts)
+            item.raw_notes_ok = raw_note_match(path.with_suffix(".partial.epub"), markup)
+            if not item.raw_notes_ok:
+                stats["note_anchor_mismatches"] += 1
             if (count == 1 and not proof.get("column_bindings_sha256")
                     and not path.with_suffix(".partial.epub").is_file()
                     and any(role == "content" for role, *_ in item.borders)):
@@ -274,7 +286,7 @@ def text_differences(chapters, actual, field):
     return {"extra_text": True} if pos != len(actual) else {}
 
 
-def check_epub(path, chapters):
+def check_epub(path, chapters, regions=None):
     with ZipFile(path) as z:
         if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
             return {"archive": False}
@@ -284,6 +296,8 @@ def check_epub(path, chapters):
         issues = {}
         for (name, markup), expected in zip(entries, chapters):
             got = observe(z, name, xml_body(markup), expected.ordinal)
+            if regions is not None:
+                regions.epub(expected, got)
             for key in ("text", "images", "boundaries", "borders"):
                 if getattr(expected, key) != getattr(got, key):
                     issues.setdefault(key, []).append(expected.ordinal)
@@ -297,7 +311,7 @@ def check_epub(path, chapters):
         return issues
 
 
-def check_markdown(path, chapters, prefix):
+def check_markdown(path, chapters, prefix, regions=None):
     def parse(data, read):
         if prefix:
             data = re.sub(r'^.*?(?=<a id="p0"></a>)', '', data, count=1, flags=re.S)
@@ -313,12 +327,13 @@ def check_markdown(path, chapters, prefix):
             # Removing all anchors at once can hide a repeated image moved
             # across a chapter boundary without changing the global stream.
             sections = re.split(r'(?m)^<a id="p\d+"></a>', data)[1:]
+            first = {}
             for c, section in zip(chapters, sections, strict=True):
-                issues = check_plain(section, [c], "md", True)
-                if issues:
-                    return dict(issues, anchor=c.ordinal)
-            return {}
-        return check_plain(data, chapters, "md", False)
+                issues = check_plain(section, [c], "md", True, regions)
+                if issues and not first:
+                    first = dict(issues, anchor=c.ordinal)
+            return first
+        return check_plain(data, chapters, "md", False, regions)
     if path.suffix.lower() == ".zip":
         with ZipFile(path) as z:
             if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
@@ -333,17 +348,19 @@ def check_markdown(path, chapters, prefix):
     return parse(path.read_text("utf-8-sig"), read)
 
 
-def check_plain(data, chapters, field, indexed):
+def check_plain(data, chapters, field, indexed, regions=None):
     if field == "md":
         data = re.sub(r"(?m)^#{1,6} ", "", data)
     if not indexed:
         title, sep, data = data.partition("\n")
         if not sep or norm(title) != chapters[0].book_title:
             return {"book_title": False}
+    if regions is not None:
+        regions.flat(chapters, data, field)
     return text_differences(chapters, data, field)
 
 
-def check_pdf(path, chapters, assets):
+def check_pdf(path, chapters, assets, regions=None):
     import fitz
     from tools.pdf_images import _inspect
     from tools.pdf_layout import body_lines, check_image_positions
@@ -355,7 +372,11 @@ def check_pdf(path, chapters, assets):
     refs = [(c.ordinal, n, key) for c in chapters for n, (key, _) in enumerate(c.images, 1)]
     with fitz.open(path) as doc:
         lines, removed = body_lines(doc)
-        issues = text_differences(chapters, "\n".join(t for page in lines for t, _ in page), "text")
+        page_text = [norm("".join(t for t, _ in page)) for page in lines]
+        plain = "".join(page_text)
+        if regions is not None:
+            regions.flat(chapters, plain, "text", page_lengths=map(len, page_text))
+        issues = text_differences(chapters, plain, "text")
         report, _ = _inspect(Images(), doc, False, source_refs=refs)
         if report["issue_count"]:
             issues["images"] = report["issue_codes"]
@@ -390,7 +411,8 @@ def check_pdf(path, chapters, assets):
                             plate_width_fractions=widths)
 
 
-def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None, glyph_preserve=None):
+def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None,
+          glyph_preserve=None, manual_pages=(), sampled_pages=(), require_reader=False):
     chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map, glyph_preserve)
     chapters[0].book_title = norm(title)
     checks = {}
@@ -398,23 +420,31 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
         if path is None:
             continue
         metrics = {}
+        regions = RegionAudit(chapters)
         try:
             if name == "epub":
-                issues = check_epub(path, chapters)
+                issues = check_epub(path, chapters, regions)
             elif name == "md":
-                issues = check_markdown(path, chapters, bool(cover))
+                issues = check_markdown(path, chapters, bool(cover), regions)
             elif name == "txt":
-                issues = check_plain(path.read_text("utf-8-sig"), chapters, "txt", bool(cover))
+                issues = check_plain(path.read_text("utf-8-sig"), chapters, "txt", bool(cover), regions)
             else:
-                issues, metrics = check_pdf(path, chapters, assets)
-            checks[name] = dict(ok=not issues, issues=issues, **metrics)
+                issues, metrics = check_pdf(path, chapters, assets, regions)
+            if regions.failed():
+                issues["region_mismatch"] = True
+            checks[name] = dict(ok=not issues, issues=issues, regions=regions.results, **metrics)
         except Exception as exc:
             checks[name] = dict(ok=False, error=type(exc).__name__)
     if not checks:
         raise ValueError("NO_FORMAT_SELECTED")
     incomplete = any(stats.get(k) for k in ("missing_receipts", "missing_raw",
                                               "unverified_image_bindings", "unverified_column_bindings"))
-    passed = all(v["ok"] for v in checks.values()) and not incomplete
+    coverage = reconcile(directory, pdf_pages=checks.get("pdf", {}).get("pages", 0),
+                         manual_pages=manual_pages, sampled_pages=sampled_pages)
+    passed = (all(v["ok"] for v in checks.values()) and not incomplete
+              and not stats.get("note_anchor_mismatches") and not coverage["segments"]["invalid"]
+              and (not require_reader or coverage["reader"]["reconciled"]))
     return dict(status="FORMAT_AUDIT_PASS" if passed else "FORMAT_AUDIT_REVIEW",
-                formats=checks, roles=roles, source=stats, chapters=len(chapters),
+                formats=checks, roles=roles, source=stats, chapters=len(chapters), coverage=coverage,
+                raw_note_issues=[c.ordinal for c in chapters if not c.raw_notes_ok],
                 references=sum(len(c.images) for c in chapters), full_book_confirmed=False)

@@ -49,6 +49,37 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 阅读版将连续的同宽窄图按原序成组排版，每张图仍独立保存。候选限于无图注的单图 `qrbodyPic`，宽至少 650 像素，高宽比在 [0.07, 0.31) 内，与首图高度相差不超过 10%，累计高度不超过宽度的 1.24 倍。遇到分段、正文或显式分页会断开。查看 `scroll_layout` 的章节号和章内图序（从 1 计数）。PDF 核验会报告跨页的 `split_scroll`。尺寸规则只能识别排版候选，图像内容仍需看图确认。
 
+### 断点续查与分层核验
+
+只读检查可在采集中途运行。目录中选中的采集条目为分母，封面和章内锚点不占序号。命令不会打开浏览器或补采。
+
+~~~powershell
+python wereadlab.py audit-coverage --book-dir $book --json
+~~~
+
+- `queue` 按目录和队列身份核对，列出缺行、失败、等待、运行中和已完成的序号。队列状态不代替成品核验。
+- `segments.details` 逐段列出序号、段号、原文非空白字符、图像引用总数、普通图片数、注释数和注释字符。原文字符不含注释图标中的文字。旧回执不能分清注释与普通图时对应数值为 null。
+- `reader` 仅统计本书 qa/reader-*.json 中实际完成的结果。中断批次保留有效前缀，重复请求本身无妨。重复结果、越界、损坏、异书回执会单列。requested_missing 是请求过但未返回的序号，never_requested 是尚未请求的序号，next_batch 只列出队列已完成且缺回执的前六项。
+- `rich` 只计明确比过原始图文和本地章节的 reader-audit 记录。`ocr` 只计 qa/screenN.json、qa/screen.json 或 screen-checks/NNNN.json 中连续到末屏且带有四方比对的记录，排除批次汇总和断点文件。新回执绑定目录摘要。历史无摘要的回执按书内目录读取，另列 legacy_unbound_files，不能据此独立证明书籍身份。
+- 每层分别给出 covered、total、percent、missing、duplicates、review。标题、注释与其他差异见 reader.review_groups。覆盖率计入已完成但存在差异的结果。COVERAGE_RECONCILED 表示队列、分段与在线批次齐全且记录无冲突。图文、OCR 和人工抽页允许只覆盖部分。COVERAGE_INCOMPLETE 返回 2，先看具体缺项。
+- 已获授权的在线核验可用 `reader-audit --save-receipt` 保存本批实际结果，包括中断前的成功项。只按 next_batch 传序号，不重复保存同一批。无可查序号时不调用在线命令。
+
+~~~powershell
+$report = python wereadlab.py audit-coverage --book-dir $book --json | ConvertFrom-Json
+$next = @($report.reader.next_batch)
+if ($next.Count -gt 0 -and $null -ne $next[0]) {
+    python wereadlab.py reader-audit --book-dir $book --ordinals $next --live --save-receipt --json
+}
+~~~
+
+阅读版组装报告中的 format_audit 和单独 format-audit 都包含 coverage。默认仅以指定离线成品判定格式结果。加 `--require-reader` 时还要求在线批次无缺号、重号或无效记录。传入 PDF 后可用 `--manual-pages 2 8` 显式记录人工查看页码，工具抽页另用 `--sampled-pages 3 9`。两者独立去重，页码从 1 起，未提供时计 0，不推断人工验收。
+
+`formats.<格式>.regions.column` 与 `regions.note` 分别给出 expected、checked、matched、locations 和 issues。每条按章内顺序编号，PDF 另有匹配页码范围。先用原始注释图标与修复后标记核对内容和段落锚点，再对照各格式实际内容。EPUB 另查节点边界与图片，纯文本渠道只能查对应文字或图号。图片绘制检查另见 PDF 指标。后续区域检查不会因首个文字差异而停止，无法可靠对齐的区域留待复查。报告不含书中原文。
+
+跨书运行 `python -m tools.cross_book_regression BOOK_DIR_1 BOOK_DIR_2` 时也会按书列出各层覆盖数和各格式专栏、注释的核对结果。可选 `--pdf`、`--require-reader`。不同书的统计互相独立。
+
+### 按格式核验
+
 阅读版组装后自动生成 format_audit。也可以单独指定任意一种或多种成品复查，未传入的格式不参与结论。用同一份已确认字图映射。不要将一份成品当作其他三份的参考。
 
 ~~~powershell

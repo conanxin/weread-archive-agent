@@ -746,11 +746,18 @@ def main(argv: list[str] | None = None) -> int:
     reader.add_argument("--book-dir", type=Path, required=True)
     reader.add_argument("--ordinals", type=int, nargs="+", required=True)
     reader.add_argument("--live", action="store_true", required=True)
+    reader.add_argument("--save-receipt", action="store_true", help="将本批已完成的核验记录写入本书 qa 目录")
     reader.add_argument("--json", action="store_true")
+    coverage = sub.add_parser("audit-coverage", help="离线核对分段、采集队列和断点续查记录")
+    coverage.add_argument("--book-dir", required=True, type=Path)
+    coverage.add_argument("--json", action="store_true")
     audit_cmd = sub.add_parser("format-audit", help="对照冻结章节独立检查各阅读版文件")
     audit_cmd.add_argument("--book-dir", required=True, type=Path)
     for option in ("epub", "pdf", "md", "txt", "glyph-map", "glyph-preserve", "cover"):
         audit_cmd.add_argument("--" + option, type=Path)
+    audit_cmd.add_argument("--manual-pages", type=int, nargs="+", default=[], help="实际人工查看的 PDF 页码")
+    audit_cmd.add_argument("--sampled-pages", type=int, nargs="+", default=[], help="工具抽看的 PDF 页码")
+    audit_cmd.add_argument("--require-reader", action="store_true", help="要求在线核验序号完整无重")
     audit_cmd.add_argument("--json", action="store_true")
     layout = sub.add_parser("pdf-layout", help="检查分页残留与页脚，可对照 EPUB 正文")
     layout.add_argument("pdf", type=Path)
@@ -784,6 +791,18 @@ def main(argv: list[str] | None = None) -> int:
         from tools.reader_audit import audit_reader
         data = audit_reader(args.book_dir.resolve(), COOKIE, args.ordinals,
                             UPSTREAM / 'scripts' / 'fetch_weread_epub.py', git_commit(UPSTREAM))
+        if args.save_receipt:
+            from tools.audit_coverage import save_reader_batch
+            try:
+                save_reader_batch(args.book_dir.resolve(), data)
+            except OSError as exc:
+                data.update(status="READER_INCONCLUSIVE", stage="SAVE_RECEIPT", error_type=type(exc).__name__)
+    elif args.command == "audit-coverage":
+        from tools.audit_coverage import reconcile
+        try:
+            data = result(**reconcile(args.book_dir))
+        except Exception as exc:
+            data = result("COVERAGE_SOURCE_ERROR", error_code=type(exc).__name__)
     elif args.command == "format-audit":
         from tools.format_audit import audit
         if not any((args.epub, args.pdf, args.md, args.txt)):
@@ -791,7 +810,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             data = result(**audit(args.book_dir, epub=args.epub, md=args.md, txt=args.txt,
                                   pdf=args.pdf, cover=args.cover, glyph_map=args.glyph_map,
-                                  glyph_preserve=args.glyph_preserve))
+                                  glyph_preserve=args.glyph_preserve, manual_pages=args.manual_pages,
+                                  sampled_pages=args.sampled_pages, require_reader=args.require_reader))
         except Exception as exc:
             data = result("FORMAT_SOURCE_ERROR", error_code=type(exc).__name__)
     elif args.command == "pdf-layout":
@@ -1092,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

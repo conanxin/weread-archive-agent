@@ -7,7 +7,7 @@ from tools.cached_source_parity import verify_cached_source, PASS
 from tools.format_audit import audit
 
 
-def check_books(books, *, pdf=False):
+def check_books(books, *, pdf=False, require_reader=False):
     results = []
     seen = set()
     for index, directory in enumerate(books, 1):
@@ -24,7 +24,17 @@ def check_books(books, *, pdf=False):
             epub = base / "book.epub"
             parity = verify_cached_source(directory, epub, heading_policy="reading")
             report = audit(directory, epub=epub, md=base / "book/fulltext.md",
-                           txt=base / "book/fulltext.txt", pdf=base / "book.pdf" if pdf else None)
+                           txt=base / "book/fulltext.txt", pdf=base / "book.pdf" if pdf else None,
+                           require_reader=require_reader)
+            coverage = report.get("coverage", {})
+            row["coverage_status"] = coverage.get("status")
+            row["coverage"] = {key: coverage[key]["covered"] for key in ("queue", "reader", "rich", "ocr")
+                               if key in coverage}
+            row["regions"] = {
+                fmt: {k: {field: result[field] for field in ("expected", "checked", "matched")}
+                      for k, result in check.get("regions", {}).items()}
+                for fmt, check in report["formats"].items()
+            }
             row["roles"] = report.get("roles", {})
             row["source"] = report.get("source", {})
             if pdf:
@@ -53,7 +63,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("books", type=Path, nargs="+")
     parser.add_argument("--pdf", action="store_true", help="Require each PDF and check physical plate layout")
+    parser.add_argument("--require-reader", action="store_true", help="Require reconciled reader receipts")
     args = parser.parse_args()
-    result = check_books(args.books, pdf=args.pdf)
+    result = check_books(args.books, pdf=args.pdf, require_reader=args.require_reader)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["passed"] else 2)
