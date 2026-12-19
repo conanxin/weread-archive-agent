@@ -1,20 +1,24 @@
 """Keep every body in one provider record before a first-body-only EPUB writer."""
 from __future__ import annotations
 
+from collections import Counter
 from hashlib import sha256
 from html.parser import HTMLParser
 import html
 import re
 import unicodedata
+from urllib.parse import unquote
 
 from tools.image_refs import is_image, reference, xml_images
 
 
 class BodyScan(HTMLParser):
-    def __init__(self, source):
+    def __init__(self, source, *, collect=False):
         super().__init__(convert_charrefs=True)
         self.offsets = [0] + [m.end() for m in re.finditer("\n", source)]
         self.parts = []
+        self.collect = collect
+        self.elements = []
         self.active = None
         self.feed(source)
         self.close()
@@ -26,6 +30,8 @@ class BodyScan(HTMLParser):
         return self.offsets[line - 1] + col
 
     def handle_starttag(self, tag, attrs):
+        if self.collect and (tag == "body" or self.active is not None):
+            self.elements.append((len(self.parts), self.position(), self.get_starttag_text(), tag, attrs))
         if tag == "body":
             if self.active is not None:
                 raise ValueError("BODY_STRUCTURE_INVALID")
@@ -62,6 +68,68 @@ def metrics(parts):
             for p in parts]
 
 
+# Match complete quoted attributes, never an id= string inside an alt or title.
+_ATTR = re.compile(r"""(\s+)([\w.:-]+)\s*=\s*(["'])(.*?)\3""", re.S)
+
+
+class MarkupConflict(ValueError):
+    def __init__(self, code, part, offset):
+        super().__init__(code)
+        self.location = {"body": part + 1, "tag_offset": offset}
+
+
+def _repair_tags(source, scan, counts):
+    """Edit only ambiguous markup for which the intended result is unique."""
+    used, targets = set(), set()
+    for _, _, _, _, attrs in scan.elements:
+        for name, value in attrs:
+            if not value:
+                continue
+            if name == "id":
+                used.add(value)
+            elif name in {"href", "xlink:href", "usemap"} and "#" in value:
+                targets.add(unquote(value.partition("#")[2]))
+            elif name.startswith("aria-") or name in {"for", "headers", "list", "form"}:
+                targets.update(value.split())
+            elif "url(" in value:
+                targets.update(re.findall(r"""url\(\s*['"]?#([^\s'")]+)""", value))
+    seen = set()
+    changes = []
+    for part, pos, raw, tag, attrs in scan.elements:
+        data = dict(attrs)
+        repeated = len(attrs) != len(data)
+        key = data.get("id")
+        duplicate = key and (part, key) in seen
+        if key:
+            seen.add((part, key))
+        if not (duplicate or repeated):
+            continue
+        matches = list(_ATTR.finditer(raw))
+        if [m[2].lower() for m in matches] != [name for name, _ in attrs]:
+            raise MarkupConflict("BODY_UNSAFE_ATTRIBUTE", part, pos)
+        if duplicate:
+            if key in targets or "#" + key in source:
+                raise MarkupConflict("BODY_DUPLICATE_ID_REFERENCED", part, pos)
+            new = f"wr-dup-{part+1}-{pos}"
+            while new in used or new in targets:
+                new += "-x"
+            used.add(new)
+        kept = {}
+        for m, (name, value) in zip(matches, attrs):
+            if name in kept:
+                if not is_image(tag) or name == "id" or kept[name] != value:
+                    raise MarkupConflict("BODY_ATTRIBUTE_CONFLICT", part, pos)
+                changes.append((pos + m.start(), pos + m.end(), ""))
+                counts["image_attributes"] += 1
+            elif name == "id" and duplicate:
+                changes.append((pos + m.start(4), pos + m.end(4), new))
+                counts["renamed_ids"] += 1
+            kept[name] = value
+    for a, b, replacement in reversed(changes):
+        source = source[:a] + replacement + source[b:]
+    return source
+
+
 def _fragment(source, part, index, seen):
     # Different source documents can use identical IDs. Rename collisions and
     # local fragment links in the same document only, including forward links.
@@ -84,17 +152,18 @@ def _fragment(source, part, index, seen):
     fragment = source[start:part["end"]]
     if rename:
         def update(match):
-            name, quote, value = match.groups()
+            space, name, quote, value = match.groups()
+            if name.lower() not in {"id", "href", "xlink:href"}:
+                return match.group()
             prefix = "" if name.lower() == "id" else "#"
             decoded = html.unescape(value)
             if decoded.startswith(prefix) and decoded[len(prefix):] in rename:
                 value = html.escape(prefix + rename[decoded[len(prefix):]], quote=True)
-                return f"{name}={quote}{value}{quote}"
+                return f"{space}{name}={quote}{value}{quote}"
             return match.group()
-        pattern = re.compile(r"""(?<![\w:-])(id|href|xlink:href)\s*=\s*(["'])(.*?)\2""", re.I | re.S)
         for offset, raw, _ in reversed(part["tags"]):
             pos = offset - start
-            fragment = fragment[:pos] + pattern.sub(update, raw) + fragment[pos + len(raw):]
+            fragment = fragment[:pos] + _ATTR.sub(update, raw) + fragment[pos + len(raw):]
     # Leave the first source heading adjacent to the generated title.
     if index == 1 and not attrs.get("id"):
         return fragment
@@ -108,13 +177,25 @@ def _fragment(source, part, index, seen):
     return f'<div data-wr-body="{index}"{"".join(fields)}>{fragment}</div>'
 
 
-def merge_bodies(source):
+def merge_bodies(source, *, repairs=None):
     """Return a single input document and redacted evidence for this chapter."""
     if not re.search(r"<\s*/?body\b", source, re.I):
         return source, []
-    parts = BodyScan(source).parts
+    scan = BodyScan(source, collect=True)
+    parts = scan.parts
     if not parts:
         return source, []
+    counts = Counter()
+    cleaned = _repair_tags(source, scan, counts)
+    if counts:
+        updated = BodyScan(cleaned).parts
+        if (len(updated) != len(parts) or any(
+                before[k] != after[k] for before, after in zip(parts, updated)
+                for k in ("text", "images", "note_characters"))):
+            raise ValueError("BODY_REPAIR_MISMATCH")
+        source, parts = cleaned, updated
+        if repairs is not None:
+            repairs.update(counts)
     if len(parts) == 1 and len(re.findall(r"<body\b", source, re.I)) == 1:
         return source, metrics(parts)
     seen = set()
@@ -299,6 +380,15 @@ def verify_parts(markup, proof, *, raw):
             if not old.get("note_characters") and got["non_note_images"] != old["images"]:
                 raise ValueError(f"BODY_PART_IMAGE_MISMATCH_{i+1}")
     return observed
+
+
+def require_receipt(path, proof):
+    """A valid ZIP alone cannot prove that all segments survived a retry."""
+    from tools.source_parity_audit import _chapter_xhtml
+    if len(proof.get("bodies", [])) < 2 and (
+            len(proof.get("parts", [])) > 1 or
+            (path.is_file() and re.search(r'\sdata-wr-body\s*=', _chapter_xhtml(path), re.I))):
+        raise ValueError("MISSING_MULTI_BODY_RECEIPT")
 
 
 def verify_checkpoint(path, proof):

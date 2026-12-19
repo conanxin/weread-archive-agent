@@ -14,7 +14,8 @@ def check_books(books, *, pdf=False):
         row = {"index": index, "passed": False}
         results.append(row)
         try:
-            identity = json.loads((directory / "catalog.json").read_bytes())["book"]["reader_id"]
+            book = json.loads((directory / "catalog.json").read_bytes())["book"]
+            identity = str(book.get("formal_book_id") or book.get("reader_id") or "").strip()
             if not identity or identity in seen:
                 row["error"] = "MISSING_OR_DUPLICATE_ID"
                 continue
@@ -30,6 +31,8 @@ def check_books(books, *, pdf=False):
                 result = report["formats"]["pdf"]
                 widths = result.get("plate_width_fractions", [])
                 row.update(pages=result.get("pages"), checked_plates=len(widths),
+                           aspect_checked=result.get("aspect_checked"), scroll_groups=result.get("scroll_groups"),
+                           pdf_issues=result.get("issues", {}),
                            min_plate_width=min(widths, default=None),
                            plate_issues=result.get("issues", {}).get("plate_layout", []))
             row.update(chapters=parity["chapters_expected"],

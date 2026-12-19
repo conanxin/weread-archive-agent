@@ -757,10 +757,10 @@ def main(argv: list[str] | None = None) -> int:
     layout.add_argument("--epub", type=Path)
     layout.add_argument("--clean-to", type=Path)
     layout.add_argument("--json", action="store_true")
-    images = sub.add_parser("pdf-images", help="按 EPUB 图序核对 PDF 中的原始 JPEG、像素和透明度")
+    images = sub.add_parser("pdf-images", help="按 EPUB 图序核对 PDF 中的原始 JPEG、像素、透明度与绘制比例")
     images.add_argument("epub", type=Path)
     images.add_argument("pdf", type=Path)
-    images.add_argument("--restore-to", type=Path, help="将可明确匹配的 JPEG 或透明图恢复到新 PDF 并复核")
+    images.add_argument("--restore-to", type=Path, help="在新 PDF 中恢复可确认的 JPEG、透明图或绘制比例并复核")
     images.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "doctor":

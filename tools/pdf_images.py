@@ -13,6 +13,7 @@ from zipfile import BadZipFile, ZipFile
 from tools.book_assembly import _find_package
 from tools.cached_source_parity import local_member, read_body
 from tools.image_refs import xml_images
+from tools import pdf_geometry
 
 
 def _sources(archive):
@@ -33,7 +34,7 @@ def _sources(archive):
             yield chapter, index, name
 
 
-def _draws(pdf):
+def _draws(pdf, geometry=None):
     """Use drawn occurrences, not all resources (some books share a global dictionary)."""
     import fitz
     cache = {}
@@ -49,7 +50,9 @@ def _draws(pdf):
                 pix = fitz.Pixmap(pdf, ref)
                 cache[ref] = (pix.width, pix.height, pix.digest)
             pool[cache[ref]].add((ref, mask))
-        for im in info:
+        for occurrence, im in enumerate(info):
+            if geometry is not None:
+                geometry.append((occurrence, pdf_geometry.relative_ratio(im)))
             key = (im["width"], im["height"], im["digest"])
             hits = pool[key]
             # Inline streams or non-unique digest matches must not be edited.
@@ -138,10 +141,11 @@ def _unique_alpha(archive, candidates, key, pdf, ref, mask):
     return True
 
 
-def _inspect(archive, pdf, propose, allow_jpeg=True, *, source_refs=None):
+def _inspect(archive, pdf, propose, allow_jpeg=True, *, source_refs=None, geometry_edits=None):
     from PIL import Image
     refs = list(_sources(archive)) if source_refs is None else source_refs
-    draws = list(_draws(pdf))
+    geometry = []
+    draws = list(_draws(pdf, geometry))
     issues, proposals, assigned = [], {}, {}
     counts = Counter()
     signatures = {}
@@ -154,13 +158,22 @@ def _inspect(archive, pdf, propose, allow_jpeg=True, *, source_refs=None):
                 dimensions[source.size][signatures[name]] = name
     if len(refs) != len(draws):
         issues.append({"kind": "COUNT_MISMATCH"})
-    for (ordinal, index, name), (page, size, match) in zip(refs, draws):
+    for (ordinal, index, name), (page, size, match), (occurrence, ratio) in zip(refs, draws, geometry):
         def flag(kind):
             issues.append(dict(kind=kind, ordinal=ordinal, image_index=index, page=page))
         if not match:
             flag("AMBIGUOUS_OR_INLINE_PDF_IMAGE")
             continue
         ref, mask = match
+        if ratio is None:
+            flag("UNSUPPORTED_TRANSFORM")
+        else:
+            counts["aspect_checked"] += 1
+            if abs(ratio - 1) > pdf_geometry.TOLERANCE + 1e-7:
+                flag("ASPECT_RATIO_MISMATCH")
+                issues[-1].update(relative_ratio=round(ratio, 6), page_image=occurrence + 1)
+                if geometry_edits is not None:
+                    geometry_edits[page - 1].append((occurrence, ref))
         key = signatures[name]
         if assigned.setdefault(ref, key) != key:
             flag("SHARED_OBJECT_CONFLICT")
@@ -200,6 +213,7 @@ def _inspect(archive, pdf, propose, allow_jpeg=True, *, source_refs=None):
                     flag("ALPHA_ROUNDING" if status else "PIXELS_OR_ALPHA_DIFFER")
     return dict(status="PDF_IMAGES_REVIEW" if issues else "PDF_IMAGES_EXACT",
                 epub_references=len(refs), pdf_occurrences=len(draws),
+                aspect_checked=counts["aspect_checked"], restored_drawings=0,
                 jpeg_exact=counts["jpeg_exact"], pixels_and_alpha_exact=counts["pixels_and_alpha_exact"],
                 restored_objects=0, issue_count=len(issues),
                 issue_codes=dict(Counter(x["kind"] for x in issues)), examples=issues[:20]), proposals
@@ -214,11 +228,18 @@ def audit_images(epub: Path, pdf: Path, restore_to: Path | None = None, *, allow
     with ZipFile(epub) as archive, fitz.open(pdf) as doc:
         if not doc.is_pdf or doc.needs_pass or not doc.page_count:
             raise ValueError("INVALID_PDF")
-        result, edits = _inspect(archive, doc, bool(restore_to), allow_jpeg)
-        if not restore_to or not edits or set(result["issue_codes"]) - {"JPEG_RESTORE_CANDIDATE", "RGB_RESTORE_CANDIDATE"}:
+        geometry = defaultdict(list)
+        result, edits = _inspect(archive, doc, bool(restore_to), allow_jpeg, geometry_edits=geometry)
+        allowed = {"JPEG_RESTORE_CANDIDATE", "RGB_RESTORE_CANDIDATE", "ASPECT_RATIO_MISMATCH"}
+        if not restore_to or not (edits or geometry) or set(result["issue_codes"]) - allowed:
             return result
+        plan = pdf_geometry.plan(doc, geometry) if geometry else ({}, {})
+        if plan is None:
+            return dict(result, geometry_repair="UNSAFE_OR_AMBIGUOUS_DRAW")
+        streams, expected = plan
         with TemporaryDirectory(dir=restore_to.parent) as folder:
             temp = Path(folder) / "verified.pdf"
+            pdf_geometry.apply(doc, streams)
             for ref, (name, mode) in edits.items():
                 raw = archive.read(name)
                 if mode == "jpeg":
@@ -230,11 +251,14 @@ def audit_images(epub: Path, pdf: Path, restore_to: Path | None = None, *, allow
             doc.save(temp)
             with fitz.open(temp) as check:
                 verified, _ = _inspect(archive, check, False)
-                if verified["issue_count"] or check.page_count != doc.page_count:
+                if (verified["issue_count"] or check.page_count != doc.page_count
+                        or not pdf_geometry.verified(check, expected)):
                     raise ValueError("RESTORE_VERIFICATION_FAILED")
             with temp.open("rb") as f, restore_to.open("xb") as out:
                 shutil.copyfileobj(f, out)
         verified.update(status="PDF_IMAGES_RESTORED", restored_objects=len(edits),
+                        restored_drawings=sum(map(len, geometry.values())),
+                        restored_pages=[i+1 for i in geometry],
                         restored_by_type=dict(Counter(mode for _, mode in edits.values())),
                         original_issue_count=result["issue_count"], output=str(restore_to))
         return verified

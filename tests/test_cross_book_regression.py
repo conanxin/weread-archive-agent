@@ -156,3 +156,7 @@ class LocalBookSuite(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertTrue(result["results"][-1]["passed"])
             self.assertNotIn(folder, str(result))
+            for directory in [a, b]:
+                (directory/"catalog.json").write_text(json.dumps(
+                    {"book": {"formal_book_id": "same", "reader_id": directory.name}}))
+            self.assertFalse(suite.check_books([a, b])["passed"])

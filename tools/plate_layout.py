@@ -122,18 +122,71 @@ def plate_plan(body, title, read):
     return edits
 
 
+def scroll_groups(body, read):
+    """Return adjacent panel nodes. Never bridge captions, breaks or source bodies."""
+    if body is None:
+        return []
+
+    def panel(node):
+        if (_tag(node) != "div" or node.get("class") != "qrbodyPic" or len(node) != 1
+                or _tag(node[0]) != "img" or len(node[0]) or _text(node)
+                or not node[0].get("src") or node[0].get("class")
+                or any("break-" in n.get("style", "").lower() for n in (node, node[0]))):
+            return None
+        size = image_dimensions(read(node[0].get("src")))
+        if size and size[0] >= 650 and .07 <= size[1] / size[0] < .31:
+            return size
+
+    groups = []
+    run = []
+    for node in body:
+        size = panel(node)
+        if run and (not size or size[0] != width or abs(size[1] - height) > .10 * height
+                    or total + size[1] > 1.24 * width or (run[-1].tail or "").strip()):
+            if len(run) > 1:
+                groups.append(run)
+            run = []
+        if size:
+            if not run:
+                width, height = size
+                total = 0
+            run.append(node)
+            total += size[1]
+        elif node.get("data-wr-body"):
+            groups.extend(scroll_groups(node, read))
+    if len(run) > 1:
+        groups.append(run)
+    return groups
+
+
+def scroll_indices(body, groups):
+    positions = {node: i for i, node in enumerate(n for n in body.iter() if is_image(_tag(n)))}
+    return [[positions[panel[0]] for panel in group] for group in groups]
+
+
 class _InlineStyles(HTMLParser):
     """Patch only selected opening tags; preserve XML namespaces, ids and text."""
-    def __init__(self, markup, nodes, edits):
+    def __init__(self, markup, nodes, edits, groups):
         super().__init__()
         self.lines = [0] + [m.end() for m in re.finditer("\n", markup)]
         self.nodes = iter(nodes)
         self.edits = edits
         self.changes = []
+        self.markup = markup
+        self.starts = {g[0] for g in groups}
+        self.ends = {g[-1] for g in groups}
+        self.closing = None
         self.feed(markup)
         self.close()
-        if next(self.nodes, None) is not None or len(self.changes) != len(edits):
+        if next(self.nodes, None) is not None or len(self.changes) != len(edits) + len(groups):
             raise ValueError("PLATE_STRUCTURE_MISMATCH")
+
+    def handle_endtag(self, tag):
+        if self.closing == tag:
+            line, col = self.getpos()
+            end = self.markup.index(">", self.lines[line - 1] + col) + 1
+            self.changes.append((end, end, "</" + tag + ">"))
+            self.closing = None
 
     def handle_starttag(self, tag, attrs):
         node = next(self.nodes, None)
@@ -155,20 +208,34 @@ class _InlineStyles(HTMLParser):
         else:
             start = re.match(r"<[^\s/>]+", raw).end()
             raw = raw[:start] + attr + raw[start:]
+        if node in self.starts:
+            raw = (f'<{tag} class="wr-scroll" style="break-inside:avoid;page-break-inside:avoid;'
+                   'margin:0.6em auto">' + raw)
+        if node in self.ends:
+            self.closing = tag
         self.changes.append((pos, pos + len(self.get_starttag_text()), raw))
 
 
-def apply_plates(markup, title, read):
-    if not _TITLE.search("".join(title.split())) and "续表" not in markup and "data-wr-body" not in markup:
+def apply_plates(markup, title, read, *, scrolls=None):
+    if (not _TITLE.search("".join(title.split())) and "续表" not in markup
+            and "data-wr-body" not in markup and "qrbodyPic" not in markup):
         return markup, 0
     root = ET.fromstring(markup)
     body = root if _tag(root) == "body" else root.find("{*}body")
     edits = plate_plan(body, title, read)
+    plates = sum(_tag(e) == "img" for e in edits)
+    groups = scroll_groups(body, read)
+    if groups and scrolls is not None:
+        scrolls.extend(scroll_indices(body, groups))
+    for group in groups:
+        for box in group:
+            edits[box] = _BLOCK + ";margin-bottom:0.25em;line-height:0"
+            edits[box[0]] = _fit(100)
     if not edits:
         return markup, 0
-    for start, end, replacement in reversed(_InlineStyles(markup, root.iter(), edits).changes):
+    for start, end, replacement in reversed(_InlineStyles(markup, root.iter(), edits, groups).changes):
         markup = markup[:start] + replacement + markup[end:]
-    return markup, sum(_tag(e) == "img" for e in edits)
+    return markup, plates
 
 
 def audit_drawings(doc, expected):
