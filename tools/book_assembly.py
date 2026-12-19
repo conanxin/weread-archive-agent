@@ -338,8 +338,8 @@ def assemble_book(
         if not record.get("bodies"):
             coverage["unrecorded"].append(ordinal)
         elif len(record["bodies"]) > 1:
-            from tools.chapter_bodies import verify_written
-            verify_written(item["file"], record, raw=False)
+            from tools.chapter_bodies import verify_checkpoint
+            verify_checkpoint(item["file"], record)
             coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
         if record.get("bodies"):
             # Repair can turn note.png into a span. Only use exact counts when
@@ -353,6 +353,8 @@ def assemble_book(
                     raise ValueError("SOURCE_IMAGE_COUNT_SHORTFALL")
                 checked_images += 1
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
+        if 'data-wr-body=' in text and len(record.get("bodies", [])) < 2:
+            raise ValueError("MISSING_MULTI_BODY_RECEIPT")
         if reading_edition:
             glyphs = {}
             if labels and "s-pic" in text:

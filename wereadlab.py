@@ -710,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    audit_cmd = sub.add_parser("format-audit", help="对照冻结章节独立检查各阅读版文件")
+    audit_cmd.add_argument("--book-dir", required=True, type=Path)
+    for option in ("epub", "pdf", "md", "txt", "glyph-map", "cover"):
+        audit_cmd.add_argument("--" + option, type=Path)
+    audit_cmd.add_argument("--json", action="store_true")
     layout = sub.add_parser("pdf-layout", help="检查分页残留与页脚，可对照 EPUB 正文")
     layout.add_argument("pdf", type=Path)
     layout.add_argument("--epub", type=Path)
@@ -723,6 +728,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "format-audit":
+        from tools.format_audit import audit
+        if not any((args.epub, args.pdf, args.md, args.txt)):
+            parser.error("format-audit 至少指定一种格式")
+        try:
+            data = result(**audit(args.book_dir, epub=args.epub, md=args.md, txt=args.txt,
+                                  pdf=args.pdf, cover=args.cover, glyph_map=args.glyph_map))
+        except Exception as exc:
+            data = result("FORMAT_SOURCE_ERROR", error_code=type(exc).__name__)
     elif args.command == "pdf-layout":
         from tools.pdf_layout import layout_report
         try:
@@ -855,6 +869,13 @@ def main(argv: list[str] | None = None) -> int:
                                         failures.append(status)
                             else:
                                 failures.append("PDF_CONVERSION_FAILED")
+                    if args.reading_edition:
+                        from tools.format_audit import audit
+                        checks = audit(db.parent, glyph_map=mapping,
+                                       **{k: Path(v) for k, v in artifacts.items()})
+                        data["format_audit"] = checks
+                        if checks["status"] != "FORMAT_AUDIT_PASS":
+                            failures.append("FORMAT_AUDIT_REVIEW")
                     data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
                     data["artifacts"] = artifacts
                     data["missing_formats"] = failures
@@ -1014,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

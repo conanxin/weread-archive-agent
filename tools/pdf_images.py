@@ -138,9 +138,9 @@ def _unique_alpha(archive, candidates, key, pdf, ref, mask):
     return True
 
 
-def _inspect(archive, pdf, propose, allow_jpeg=True):
+def _inspect(archive, pdf, propose, allow_jpeg=True, *, source_refs=None):
     from PIL import Image
-    refs = list(_sources(archive))
+    refs = list(_sources(archive)) if source_refs is None else source_refs
     draws = list(_draws(pdf))
     issues, proposals, assigned = [], {}, {}
     counts = Counter()

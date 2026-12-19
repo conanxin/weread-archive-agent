@@ -141,13 +141,15 @@ def image_evidence(source):
 def evidence(source):
     from tools.source_parity_audit import normalized_body
     parts = BodyScan(source).parts
-    return {"bodies": metrics(parts), "text_sha256": _digest(normalized_body(source)),
+    return {"bodies": metrics(parts),
+            "parts": [part_evidence(source[p["start"]:p["end"]]) for p in parts],
+            "text_sha256": _digest(normalized_body(source)),
             **image_evidence(source)}
 
 
 def verify_written(epub, proof, *, raw):
     from tools.source_parity_audit import _chapter_xhtml, normalized_body
-    markup = _chapter_xhtml(epub)
+    original = markup = _chapter_xhtml(epub)
     parts = BodyScan(markup).parts
     if len(parts) != 1:
         raise ValueError("BODY_STRUCTURE_INVALID")
@@ -161,3 +163,86 @@ def verify_written(epub, proof, *, raw):
         raise ValueError("BODY_IMAGE_MISMATCH")
     if _digest(normalized_body(markup, exported=not raw)) != proof["text_sha256"]:
         raise ValueError("BODY_TEXT_MISMATCH")
+    return verify_parts(original, proof, raw=raw)
+
+
+def part_evidence(fragment, *, repaired=False):
+    """Fingerprint each body before merging. No chapter text or links in receipts."""
+    from tools.source_parity_audit import normalized_body, _NOTE_WRAPPER
+    markup = "<body>" + fragment + "</body>"
+    if repaired:
+        markup = _NOTE_WRAPPER.sub(r"\1\2\3", markup)
+    text = normalized_body(markup)
+    return {"characters": len(text), "digest": _digest(text), **image_evidence(markup)}
+
+
+def split_written(markup):
+    """Return top-level body groups and reject hidden, repeated or reordered markers."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(markup)
+    body = root if root.tag == "body" else root.find("{*}body")
+    if body is None:
+        raise ValueError("BODY_STRUCTURE_INVALID")
+    for node in body.iter():
+        node.tag = node.tag.rsplit("}", 1)[-1]
+    groups = [body.text or ""]
+    marked = False
+    for node in body:
+        marker = node.get("data-wr-body")
+        if marker is None:
+            if marked:
+                raise ValueError("BODY_TRAILING_CONTENT")
+            groups[0] += ET.tostring(node, encoding="unicode")
+            continue
+        if node.tag != "div" or (node.tail or "").strip():
+            raise ValueError("BODY_BOUNDARY_INVALID")
+        if marker == "1" and not marked and not groups[0].strip():
+            groups.clear()
+        if marker != str(len(groups) + 1):
+            raise ValueError("BODY_ORDER_MISMATCH")
+        marked = True
+        groups.append((node.text or "") + "".join(ET.tostring(c, encoding="unicode") for c in node))
+    direct = set(body)
+    if any("data-wr-body" in n.attrib for n in body.iter() if n not in direct):
+        raise ValueError("BODY_NESTED_MARKER")
+    return groups
+
+
+def verify_parts(markup, proof, *, raw):
+    if len(proof["bodies"]) < 2:
+        return
+    content = re.sub(r"(<body\b[^>]*>\s*)<h1>.*?</h1>", r"\1", markup,
+                     count=1, flags=re.I | re.S)
+    segments = split_written(content)
+    expected = proof.get("parts")
+    if len(segments) != len(proof["bodies"]) or (expected is not None and len(expected) != len(segments)):
+        raise ValueError("BODY_PART_COUNT_MISMATCH")
+    observed = []
+    for i, segment in enumerate(segments):
+        got = part_evidence(segment, repaired=not raw)
+        observed.append(got)
+        old = proof["bodies"][i]
+        if expected is not None:
+            fields = ["characters", "digest", "non_note_images"]
+            if raw:
+                fields.append("image_order_sha256")
+            if any(got[k] != expected[i][k] for k in fields):
+                raise ValueError(f"BODY_PART_MISMATCH_{i+1}")
+        else:
+            # Older receipts still carry per-part lengths and icon counts.
+            if got["characters"] != old["text"] + old.get("note_characters", 0):
+                raise ValueError(f"BODY_PART_TEXT_MISMATCH_{i+1}")
+            if not old.get("note_characters") and got["non_note_images"] != old["images"]:
+                raise ValueError(f"BODY_PART_IMAGE_MISMATCH_{i+1}")
+    return observed
+
+
+def verify_checkpoint(path, proof):
+    """Old receipts may lack segment hashes. Derive them from a verified local raw EPUB."""
+    raw = path.with_suffix(".partial.epub")
+    if raw.is_file():
+        original = verify_written(raw, proof, raw=True)
+        if "parts" not in proof:
+            proof = dict(proof, parts=original)
+    verify_written(path, proof, raw=False)
+    return raw.is_file()

@@ -570,11 +570,31 @@ _WRAPPED = re.compile(
 
 _SPLIT = re.compile(
     r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
-    r'(?P<group><div\s+class=["\x27]border["\x27]\s*>.*?</div>)', re.S
+    r'(?P<group><div\s+class=["\x27](?:border|textborder)["\x27]\s*>.*?</div>)', re.S
 )
 # A catalogue may spell an unavailable character by its two components.
 # Never rewrite ordinary parentheses or infer a character from shape alone.
 _COMPONENTS = {"\U00026262": "（缶霝）"}
+
+
+def container_role(group):
+    """Classify structure, never a CSS token alone. Unknown content stays in place."""
+    def tag(n):
+        return n.tag.rsplit("}", 1)[-1]
+
+    if not len(group) or (group.text or "").strip():
+        return "content"
+    if any(tag(n) not in {"h1", "h2"} or (n.tail or "").strip() for n in group):
+        return "content"
+    if any(tag(c) != "img" or c.get("class") != "s-pic" or len(c) for n in group for c in n):
+        return "mixed"
+    layout = [(tag(n), frozenset(n.get("class", "").split())) for n in group]
+    patterns = [
+        [("h2", {"fourthTitle", "title-l"}), ("h2", {"secondTitle"}), ("h2", {"title"})],
+        [("h2", {"fourthTitle", "title-l"}), ("h2", {"secondTitle", "sigil_not_in_toc"})],
+        [("h2", {"secondTitle"})], [("h1", {"secondTitle"})],
+    ]
+    return "heading" if layout in patterns else "unknown"
 
 
 def split_heading(xhtml, match, title, glyphs):
@@ -585,11 +605,8 @@ def split_heading(xhtml, match, title, glyphs):
         group = ET.fromstring(match["group"])
     except ET.ParseError:
         return xhtml, "invalid_group"
-    expected = ["fourthTitle title-l", "secondTitle", "title"]
-    if (len(group) != 3 or (group.text or "").strip()
-            or any(h.tag != "h2" or h.get("class") != cls or (h.tail or "").strip()
-                   for h, cls in zip(group, expected))):
-        return xhtml, "unknown_group"
+    if container_role(group) != "heading":
+        return xhtml, "preserved_content"
     target = normalize_heading(title)
     if not target or normalize_heading(match["generated"]) != target:
         return xhtml, "catalog_title_mismatch"

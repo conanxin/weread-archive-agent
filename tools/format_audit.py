@@ -1,0 +1,256 @@
+"""Compare each requested reading export with the pinned chapter files, offline."""
+from collections import Counter
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+import json
+import re
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+from tools.book_assembly import _find_package, _read_validated_sources
+from tools.cached_source_parity import local_member, visible_text as norm
+from tools.chapter_bodies import verify_checkpoint
+from tools.heading_rules import container_role, heading_glyphs, reading_heading
+from tools.image_refs import is_image, reference
+from tools.inline_glyphs import read_map
+
+
+def documents(z):
+    opf, manifest, spine = _find_package(z)
+    for ident in spine:
+        name = local_member(opf, manifest[ident]["href"])
+        yield name, z.read(name).decode("utf-8-sig")
+
+
+def xml_body(markup):
+    root = ET.fromstring(markup)
+    body = root.find("{*}body")
+    if body is None:
+        raise ValueError("MISSING_BODY")
+    for e in body.iter():
+        e.tag = e.tag.rsplit("}", 1)[-1]
+    return body
+
+
+@dataclass
+class Chapter:
+    ordinal: int
+    text: str = ""
+    md: str = ""
+    txt: str = ""
+    images: list = field(default_factory=list)
+    boundaries: list = field(default_factory=list)
+    book_title: str = ""
+
+
+def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False):
+    """Independent DOM traversal. Keep image anchors in the text comparison."""
+    part = Chapter(ordinal)
+    plain, md, txt = [], [], []
+
+    def add(s):
+        if s:
+            plain.append(s)
+            md.append(s)
+            txt.append(s)
+
+    def visit(node):
+        if node.tag in ("script", "style", "noscript"):
+            return
+        if "data-wr-body" in node.attrib:
+            part.boundaries.append((node.get("data-wr-body"), len(norm("".join(plain))), len(part.images)))
+        if is_image(node.tag):
+            attrs = {k.rsplit("}", 1)[-1]: v for k, v in node.attrib.items()}
+            target = local_member(name, reference(attrs))
+            if target is None:
+                raise ValueError("UNRESOLVED_IMAGE")
+            raw = z.read(target)
+            key = sha256(raw).hexdigest()
+            part.images.append((key, len(norm("".join(plain)))))
+            if assets is not None:
+                ext = Path(target).suffix.lower()
+                assets.setdefault(key, (raw, f"{len(assets):04d}{ext}"))
+                char = labels.get(key)
+                md.append(f"@{key}@" if indexed or not char else char)
+                txt.append(char or ("〔图 " + assets[key][1] + "〕" if indexed else ""))
+            return
+        if node.tag == "li" and not indexed:
+            md.append("- ")
+            txt.append("- ")
+        add(node.text)
+        for child in node:
+            visit(child)
+            add(child.tail)
+
+    visit(body)
+    part.text, part.md, part.txt = (norm("".join(x)) for x in (plain, md, txt))
+    return part
+
+
+def reference_book(directory, cover=None, glyph_map=None):
+    from wereadlab import inspect_epub
+    rows, catalog = _read_validated_sources(directory / "chapters.sqlite",
+                                             directory / "catalog.json", inspect_epub)
+    default = directory / "glyph-map.json"
+    labels = read_map(glyph_map or (default if default.is_file() else None))
+    chapters, assets, roles = [], {}, Counter()
+    stats = Counter()
+    if cover:
+        raw = cover.read_bytes()
+        key = sha256(raw).hexdigest()
+        assets[key] = (raw, "0000" + cover.suffix.lower())
+        chapters.append(Chapter(0, "", "封面@" + key + "@", "封面〔图" + assets[key][1] + "〕", [(key, 0)]))
+    for row in rows:
+        path, i = row["file"], row["ordinal"]
+        receipt = path.with_suffix(".bodies.json")
+        proof = json.loads(receipt.read_bytes()) if receipt.is_file() else {}
+        count = len(proof.get("bodies", []))
+        if not count:
+            stats["missing_receipts"] += 1
+        stats["parts"] += count
+        if count > 1:
+            stats["multi"] += 1
+            if not verify_checkpoint(path, proof):
+                stats["missing_raw"] += 1
+        with ZipFile(path) as archive:
+            [(name, markup)] = documents(archive)
+            original = xml_body(markup)
+            for div in original.iter("div"):
+                if set(div.get("class", "").split()) & {"border", "textborder"}:
+                    roles[container_role(div)] += 1
+            glyphs = heading_glyphs(markup, archive, name, labels)
+            # The policy may remove only the generated first H1. Never reuse
+            # writer-produced paragraphs as expected text, even on a match.
+            _, reason = reading_heading(markup, catalog_title=row["chapter_title"], glyphs=glyphs)
+            if reason in ("exact", "annotated"):
+                first = original[0]
+                if (first.tag != "h1" or len(first) or first.attrib or
+                        norm(first.text or "") != norm(row["chapter_title"])):
+                    raise ValueError("UNPROVEN_PREFIX")
+                original.text = (original.text or "") + (first.tail or "")
+                original.remove(first)
+                stats["generated_titles"] += 1
+            item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover))
+            if (cover and len(original) >= 2 and original[0].get("class") == "bleed-pic"
+                    and original[1].tag == "h1" and reason == "exact"):
+                # The indexed Markdown/TXT edition prints its heading above the plate.
+                title = original[1]
+                original.remove(title)
+                original.insert(0, title)
+                reordered = observe(archive, name, original, i, labels=labels, assets=assets, indexed=True)
+                item.md, item.txt = reordered.md, reordered.txt
+            if item.boundaries and count < 2:
+                raise ValueError("MISSING_MULTI_BODY_RECEIPT")
+            chapters.append(item)
+    return chapters, assets, dict(stats), dict(roles), catalog["book"]["title"]
+
+
+def text_differences(chapters, actual, field):
+    actual = norm(actual)
+    pos = 0
+    for c in chapters:
+        expected = getattr(c, field)
+        if not actual.startswith(expected, pos):
+            return {"first_mismatch": c.ordinal}
+        pos += len(expected)
+    return {"extra_text": True} if pos != len(actual) else {}
+
+
+def check_epub(path, chapters):
+    with ZipFile(path) as z:
+        if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
+            return {"archive": False}
+        entries = list(documents(z))
+        if len(entries) != len(chapters):
+            return {"chapter_count": len(entries)}
+        issues = {}
+        for (name, markup), expected in zip(entries, chapters):
+            got = observe(z, name, xml_body(markup), expected.ordinal)
+            for key in ("text", "images", "boundaries"):
+                if getattr(expected, key) != getattr(got, key):
+                    issues.setdefault(key, []).append(expected.ordinal)
+        return issues
+
+
+def check_markdown(path, chapters, prefix):
+    def parse(data, read):
+        if prefix:
+            data = re.sub(r'^.*?(?=<a id="p0"></a>)', '', data, count=1, flags=re.S)
+            anchors = re.findall(r'(?m)^<a id="p(\d+)"></a>', data)
+            if anchors != [str(c.ordinal) for c in chapters]:
+                return {"anchors": False}
+            data = re.sub(r'(?m)^<a id="p\d+"></a>', '', data)
+        def token(m):
+            return "@" + sha256(read(m[1])).hexdigest() + "@"
+        data = re.sub(r"!\[[^\]\n]*\]\(([^)\n]+)\)", token, data)
+        return check_plain(data, chapters, "md", prefix)
+    if path.suffix.lower() == ".zip":
+        with ZipFile(path) as z:
+            if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
+                return {"archive": False}
+            [doc] = [n for n in z.namelist() if n.endswith(".md")]
+            return parse(z.read(doc).decode("utf-8-sig"), lambda n: z.read(local_member(doc, n)))
+    def read(name):
+        target = (path.parent / name).resolve()
+        if not target.is_relative_to(path.parent.resolve()):
+            raise ValueError("NONLOCAL_ASSET")
+        return target.read_bytes()
+    return parse(path.read_text("utf-8-sig"), read)
+
+
+def check_plain(data, chapters, field, indexed):
+    if field == "md":
+        data = re.sub(r"(?m)^#{1,6} ", "", data)
+    if not indexed:
+        title, sep, data = data.partition("\n")
+        if not sep or norm(title) != chapters[0].book_title:
+            return {"book_title": False}
+    return text_differences(chapters, data, field)
+
+
+def check_pdf(path, chapters, assets):
+    import fitz
+    from tools.pdf_images import _inspect
+    from tools.pdf_layout import body_pages
+
+    class Images:
+        def read(self, key):
+            return assets[key][0]
+
+    refs = [(c.ordinal, n, key) for c in chapters for n, (key, _) in enumerate(c.images, 1)]
+    with fitz.open(path) as doc:
+        pages, removed = body_pages(doc)
+        issues = text_differences(chapters, "".join(pages), "text")
+        report, _ = _inspect(Images(), doc, False, source_refs=refs)
+        if report["issue_count"]:
+            issues["images"] = report["issue_codes"]
+        return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"])
+
+
+def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None):
+    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map)
+    chapters[0].book_title = norm(title)
+    checks = {}
+    for name, path in (("epub", epub), ("md", md), ("txt", txt), ("pdf", pdf)):
+        if path is None:
+            continue
+        metrics = {}
+        try:
+            if name == "epub":
+                issues = check_epub(path, chapters)
+            elif name == "md":
+                issues = check_markdown(path, chapters, bool(cover))
+            elif name == "txt":
+                issues = check_plain(path.read_text("utf-8-sig"), chapters, "txt", bool(cover))
+            else:
+                issues, metrics = check_pdf(path, chapters, assets)
+            checks[name] = dict(ok=not issues, issues=issues, **metrics)
+        except Exception as exc:
+            checks[name] = dict(ok=False, error=type(exc).__name__)
+    if not checks:
+        raise ValueError("NO_FORMAT_SELECTED")
+    passed = all(v["ok"] for v in checks.values()) and not stats.get("missing_receipts") and not stats.get("missing_raw")
+    return dict(status="FORMAT_AUDIT_PASS" if passed else "FORMAT_AUDIT_REVIEW",
+                formats=checks, roles=roles, source=stats, chapters=len(chapters),
+                references=sum(len(c.images) for c in chapters), full_book_confirmed=False)

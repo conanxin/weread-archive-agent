@@ -39,6 +39,22 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
 
+### 从章节缓存独立核验成品
+
+阅读版组装后自动生成 format_audit。也可以单独指定任意一种或多种成品复查，未传入的格式不参与结论。用同一份已确认字图映射。不要将一份成品当作其他三份的参考。
+
+~~~powershell
+$edition = "$book/final/reading"
+python wereadlab.py format-audit --book-dir $book --epub "$edition/book.epub" --md "$edition/book/fulltext.md" --txt "$edition/book/fulltext.txt" --json
+python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --json
+~~~
+
+- 先核对目录、队列、章节身份及文件 SHA-256。根据子节点、标题层次、图和正文区分同名容器。只删除能证明与来源及目录一致的生成标题。保留混合内容、嵌入图、未知结构。
+- 多段条目在合并前逐段记录规范化文字摘要、图序摘要和非注释图数。生成后核对分段编号和各段内容。图片修复会改变路径，所以修复前核对地址顺序，修复后核对数量和文字，交付时再比对图片字节。旧回执可用已核对的原始章节补算逐段证据。缺少回执或多段条目的原始缓存时不报告通过。
+- EPUB 比较逐章正文、图片字节及其文字位置和分段边界。Markdown 比较正文与嵌入图片的摘要序列，既可给 .md 和相邻图片目录，也可给含单个 .md 的 ZIP。TXT 比较应呈现的文字。PDF 比较去除已识别页脚后的文字和图片绘制序列。图内文字不自动转录。字图未确认、特殊占位符或额外页眉可能触发复核。
+- 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
+- FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
+
 ### 分行标题、跨页图片与页脚
 
 阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 --glyph-map。旧版标题策略不变。
