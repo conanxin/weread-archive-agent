@@ -4,6 +4,241 @@
 
 > 当前 CLI 编号仍为 **v0.1.0**。个人授权环境已完成两部不同 EPUB 书籍的整书结构/机器 QA（共 22 章和 66 章），并有分布式章节文字来源抽查与私人云盘读回证据；**出版社底本、图文版式与全书逐页的人为终审仍未通过，不宣称 `FULL_BOOK_CONFIRMED`**。正式发布版本编号需另行评审。
 
+## 末批复核、阅读版与行内字图
+
+先固定书目目录和数据库，按下文试采并核查实质正文。试采通过后可在 PowerShell 运行以下命令。将路径换成本书目录。
+
+~~~powershell
+$book = ".local/library/BOOK_ID"
+python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 4 --until-done --json
+~~~
+
+每批后重读 SQLite。即使最后一批不足 4 项、正好满批，或上次在末批提交后断开，重跑同一命令都能核对完成状态。队列已齐时不加载采集器、不请求登录。未指定 --until-done 时仍只跑一批。
+
+- CHAPTERS_FETCHED_PENDING_FULL_QA 表示全部条目已完成，并通过目录、UID、顺序、文件与 SHA-256 检查。查看 preassembly 和 next_action。REVIEW_RISKS 需要查清短页或图片风险，ASSEMBLE_AND_VERIFY 可以继续组装。两者都保留 full_book_confirmed=false。
+- QUEUE_STALLED 或 QUEUE_STATUS_CONFLICT 表示没有进展或返回状态与数据库冲突。先查 queue status。发生阻断、失败或哈希异常时停止，不自动重置。只在查明失败原因后使用 --retry-failed。
+- 使用 --until-done 时指定 --db，每批最多 4 项。远程调用超时先检查原进程和同一队列，避免并发启动。
+
+### 生成并核对阅读版
+
+~~~powershell
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format epub --format md --format txt --json
+$edition = "$book/final/reading"
+python -m tools.cached_source_parity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+~~~
+
+默认组装保留原始标题。--reading-edition 单独写入 final/reading，重复运行会更新该候选目录。可加 --format pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性且与目录和原书标题三方一致的工具 H1。中间仅允许已识别的纯图扉页结构。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+
+### 目录和多份正文
+
+- 阅读版按正文 H1–H6 层级生成 EPUB 导航和 NCX。比如某辑的首篇与辑名共用一个条目，两个标题会分别指向对应位置。保留原有锚点，为缺少 ID 的标题生成不重复的 ID。两棵目录的顺序、层级、标题和目标会交叉核对。
+- 在 `book.report.json` 查看 `toc.entries`、`roots` 和 `depth`。首标题无法匹配目录或目标 ID 有冲突时保留章节入口，检查 `toc.review_ordinals`。同名小节仍可各有入口。目录项数可以多于章节包数。
+- 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
+- `chapters/NNNN.bodies.json` 记录各段文字数、注释字数和图片数，多段时还记录核对摘要。`source_bodies.multi_body` 列出多段条目，`unrecorded` 列出缺少证据的旧缓存。旧章节包可能早已缺页，需要用保留的原始响应或重新取得的来源复核对应条目。单靠重新组装无法还原缺失内容。
+
+对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
+
+### 从章节缓存独立核验成品
+
+阅读版组装后自动生成 format_audit。也可以单独指定任意一种或多种成品复查，未传入的格式不参与结论。用同一份已确认字图映射。不要将一份成品当作其他三份的参考。
+
+~~~powershell
+$edition = "$book/final/reading"
+python wereadlab.py format-audit --book-dir $book --epub "$edition/book.epub" --md "$edition/book/fulltext.md" --txt "$edition/book/fulltext.txt" --json
+python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --json
+~~~
+
+- 先核对目录、队列、章节身份及文件 SHA-256。根据子节点、标题层次、图和正文区分同名容器。只删除能证明与来源及目录一致的生成标题。保留混合内容、嵌入图、未知结构。
+- 多段条目在合并前逐段记录规范化文字摘要、图序摘要和非注释图数。生成后核对分段编号和各段内容。图片修复会改变路径，所以修复前核对地址顺序，修复后核对数量和文字，交付时再比对图片字节。旧回执可用已核对的原始章节补算逐段证据。缺少回执或多段条目的原始缓存时不报告通过。
+- EPUB 比较逐章正文、图片字节及其文字位置和分段边界。Markdown 比较正文与嵌入图片的摘要序列，既可给 .md 和相邻图片目录，也可给含单个 .md 的 ZIP。TXT 比较应呈现的文字。PDF 比较去除已识别页脚后的文字和图片绘制序列。图内文字不自动转录。字图未确认、特殊占位符或额外页眉可能触发复核。
+- 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
+- FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
+
+### Windows 逐屏差异复核
+
+先用 screen-book 建立回执。选取有识别差异的目录项，复用原登录状态重新访问在线画面，可能改变阅读进度。需要 Windows 中文 OCR、Playwright Chromium 和 rapidocr-onnxruntime。可选高清比对还需要 Pillow 和微软雅黑。
+
+```powershell
+python wereadlab.py screen-cross --book-dir $book --ordinals 3 10 --live --json
+python wereadlab.py screen-cross --book-dir $book --ordinals 3 --extra 3 120 --glyph-check --live --json
+```
+
+- 默认检查所选各项的 RECOGNITION_VARIANT。可重复指定 --extra 目录序号 起点，起点取原回执 spans 的 local_offset，从 1 起算。示例数字须替换为实际值。章节摘要、在线元数据或布局不符时停止该项核验。每项结果另存为 screen-checks/NNNN.cross.json，重跑会更新该项结果。
+- Windows OCR 定位邻近行，RapidOCR 独立读取裁剪后的像素。短区域未命中会放大重试。连续匹配须覆盖整个目标及至少 8 个额外规范化字符，且匹配串在原章和识别结果中都唯一。分别标明 BOTH_MATCH、WINDOWS_MATCH、RAPID_MATCH，字符命中总数不能代替连续匹配。
+- --glyph-check 只为 VISUAL_REVIEW 另取双倍像素画面，按 42 像素微软雅黑查找同一行的有序字形。ORDERED_SHAPES 允许标点间隔，可能漏掉插字。跨行、不同字号或字体都可能无法定位。可另用 rank_glyphs 对指定字框和多字体候选做局部比较。相关系数只作复核依据，不代表正确率。
+- CROSS_OPTICAL_MATCH 表示每段至少一个引擎连续匹配。CROSS_REVIEW 表示仍有待复核段，CROSS_INCOMPLETE 表示检查不完整，后两者退出码为 2。只记录位置和指标，不保存截图、识别正文或自动改写原章。
+
+### Windows 全书逐屏 OCR 与断点续跑
+
+在家中电脑的 Windows 环境运行，需已安装简体中文 OCR 语言包、Windows PowerShell 和 Playwright Chromium。命令会使用原有登录会话打开阅读页，可能改变阅读进度。图书目录必须对应已完成采集的队列。
+
+```powershell
+python wereadlab.py screen-book --book-dir $book --live --json
+python wereadlab.py screen-book --book-dir $book --ordinals 3 10 --refresh --live --json
+```
+
+- 默认串行检查整个队列，按 6 章一批复用同一个浏览器和本机识别进程。固定 1440 × 2250 视口，预留跨屏重叠，检查首尾与连续性。页尾出现“下一页”时继续同一章，直到出现“下一章”或末章标志。reader_pages 与 screens 分别统计章内网页数和屏数。同一规范化文本复用对齐计算。Windows OCR 没有逐行置信度，不把占位分数当作概率。
+- 重复第一条命令可续跑。目录、章节、上游版本、本地文件摘要和在线更新时间等绑定到本次回执。完整回执复用前重新核实在线目录。缺少更新时间或网站没有更新元数据时不能保证缓存仍新鲜，使用 --refresh 重查。
+- 章节目录下的 screen-checks 保存每章统计与 book.json。指定部分章节写 selected.json。尚未结束的章节会暂存识别行和坐标至本机的 .partial.json，成功后删除，不保存截图。恢复时重新打开最后一屏，只有像素摘要、位置和高度一致才续接，否则重看该章。避免两个进程同时写同一章节。
+- SCREEN_BOOK_INCOMPLETE 表示仍有未覆盖项。SCREEN_BOOK_REVIEW 表示已走完所选章节，存在待复核差异。只有 SCREEN_BOOK_ALIGNED 返回成功。检查结果中的 missing、errors、reused_chapters、counts，逐章查看 reasons 和 common_gaps。不要仅凭报告数量宣布通过。
+- 分类先查文本版本冲突，再查四路共同差异。对有疑点的章节按行坐标重排复测，保留第一次的判断。ORDER_SENSITIVE 表示重排后对齐，POSSIBLE_EXTRA_TEXT 提示屏幕可能比本地多出文字，OCR_RECHECK 和 LOW_ALIGNMENT 需按屏检查。TXT_VARIANT、IMAGE_OR_SPARSE 分别提示在线纯文本差异、图内文字或少字画面。章末不明确或翻页后画面重复会中止该章。order_check 仅将位置重排后的屏幕与本地章节复核，不能代替第一次四路对照。分类只引导复核，不改原书。
+
+### 逐屏 OCR 检查多个版本同时漏段
+
+当本地章节和两种在线文字都一样时，可以用登录后的网页版实际显示画面另查一次。使用现有 Playwright Chromium 和本机 RapidOCR（实测 rapidocr-onnxruntime 1.4.4），不依赖云端识别。首次使用需先准备相应依赖。
+
+```powershell
+python wereadlab.py screen-audit --book-dir $book --ordinal 4 --live --max-screens 60 --json
+```
+
+每次指定一个队列序号。按章节 UID 打开真实阅读页，可能改变阅读进度。仅支持纵向滚动模式。依次滚动正文并等待画面稳定，裁掉工具栏，按相邻屏重叠区的中线分配文字。主程序不将图片或识别文本写入报告。大图区域内识别的文字另计入 picture_tokens，避免和正文混算。图中文字达到 8 个字符或单屏正文不足 8 个字符都交给人工复核。每屏编号从 1 开始，top、bottom 为章内纵向像素位置。屏数上限为 120。
+
+- SCREEN_TEXT_ALIGNED 表示已到章末，各来源与 OCR 双向对齐率均至少 97%，且没有达到阈值的共同缺口或弱屏。只对当前章的文字做近似判断，不能证明逐字准确或插图完整。
+- SCREEN_REVIEW 提示复核。common_gaps 的 offset 从 1 开始，按去掉标点、空白后的识别字符计。连续至少 8 个字符在四路比对中均无可靠匹配，且左右各有 5 字匹配、平均行置信度至少 0.90 时标记 SHARED_GAP_CANDIDATE。先对照指定屏和原图，排除图内文字、识别错误及阅读器提示，再决定是否补录。其他缺口保留为 CHECK_OCR_OR_EDGE。
+- SCREEN_INCONCLUSIVE 表示未完成。达到屏数上限、滚动跳跃、重复画面、页面变化或加载不稳定都不能作为通过证据。此时查看 stage 和 reason。
+- OCR 不替代 reader-audit。短缺字、标点、异体字、图内文字、网页也省去的内容仍可能漏检。书籍与屏幕之间的差异不自动写回。
+
+### 采集后独立核对在线阅读器
+
+在装订前执行。先运行 `python wereadlab.py doctor --json`，使用采集时已登录的本机环境、固定上游版本与对应书籍目录。每次明确选择 1 至 6 个队列序号，按批串行运行。浏览器会打开真实阅读页，平台可能记录阅读进度。全程只读本地章节，不写回会话或改动队列。
+
+```powershell
+python wereadlab.py reader-audit --book-dir $book --ordinals 2 10 12 --live --json
+```
+
+1. 先检查目录快照、队列身份和已保存章节的 SHA-256。用 Playwright 读取网页版可见目录，按唯一标题和顺序定位各章，并核对章内目录项。标题歧义、登录失效、目录变化或请求失败时保留已检查结果，返回 `READER_INCONCLUSIVE`。按目录层级展开不全或标题变体可能需要人工复查。
+2. 独立请求在线 TXT，绕开 EPUB 的正文合并和写入，分别与原始 partial EPUB、修图后章节比较。使用 NFC 并去除空白，保留标点。first_difference 是从 1 开始的首个不同字符位置，span 给出扣除相同前后缀后的差异区间长度。
+3. 比较在线资源包与本地章节实际引用的图片内容摘要集合。unused_online 表示未被引用的在线资源，可能包含注释图标或装饰图。另按原始正文检查非注释图片次数与同一地址的重复引用，consistent_references 标记次数或重复映射是否一致。多段、重复图片或 TXT 差异触发在线图文版复查，核对段落边界、字数摘要和图序。rich 属于原通道复查，不能替代独立证据。
+4. 只有 `READER_MATCH_FOR_CHECKED` 返回成功，范围仅限所选章节。出现 `READER_REVIEW` 时查看两份文字差异、章内目录缺项和图片差集。在线 TXT 可能省去标题、注释或整个首段，切勿据此自动删改。纯图无字、采用 TXT 补采的章节也需复核。浏览器检查覆盖目录，正文来自平台的另一种表示，两条通道共同缺失的内容及图片内文字仍需对照实际阅读页。
+
+当原始正文、本地正文、在线图文版三者一致，且恰好等于目录标题加在线纯文本时，title_difference 区分 TXT_OMITS_TITLE（仍有正文）和 TXT_EMPTY_TITLE_PAGE（只剩标题，纯文本为空）。比较保留标点。阅读版从图文版生成 TXT，在线差异只用于复核，不覆盖正文。单章 OCR 维持 SCREEN_REVIEW，批量检查在不存在更严重差异时归为 TXT_VARIANT。旧的纯文本冲突记录首次重跑会更新分类，其余有效断点沿用。
+
+### 本地跨书回归
+
+先用当前工具在各书的独立副本中组装阅读版 EPUB、Markdown 和 TXT，再从项目根目录运行：
+
+```sh
+python -m tools.cross_book_regression BOOK_DIR_1 BOOK_DIR_2
+```
+
+可追加更多书目录。命令只读各目录下的缓存和 final/reading 成品，要求至少两个不同的 reader_id。分别核对缓存与 EPUB 的正文、图片次序和图前字符数，并检查三种格式。图前字符数独立于 HTML 解析器的列号，换行、标签长度和图片路径不应改变它。普通 TXT 的编号占位与带图索引版的文件名分开核验，后者与 PDF 请另用 format-audit 指定文件检查。
+
+报告用序号标识每本书。任一本失败或书号重复时仍检查后续书，最后返回 2，全部通过返回 0。结果仅说明本地缓存与成品的对应关系，未检查在线源是否缺段。
+
+### 分行标题、跨页图片与页脚
+
+阅读版支持 bleed-pic 纯图片段后接 firstTitle，也支持「图、主标题、图、副标题」和两行 H2（fourthTitle title-l 与 secondTitle）。后两种需命中指定样式且合题与目录一致，才移除工具补出的重复标题。保留所有原图和锚点。已验证的分行标题在导航中合成一项，指向首行，正文保留分行。独立标题组单列。标题容器夹有段落、图注或未知元素时保留工具标题。
+
+Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。markdown_images 中 images 是独立文件数，image_references 是总引用数，repeated_references 是成功解析的复用次数。缓存对照还检查图前去空白字符数，位置变化报告 IMAGE_ANCHOR_MISMATCH。此项不能证明屏幕上的几何位置一致。
+
+阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 --glyph-map。旧版标题策略不变。
+
+~~~powershell
+python wereadlab.py pdf-layout book.pdf --epub book.epub --json
+python wereadlab.py pdf-layout raw.pdf --clean-to candidate.pdf --json
+python wereadlab.py pdf-images book.epub candidate.pdf --json
+~~~
+
+- 不指定 --clean-to 时只检查。footer_pages 是识别出的物理页号，正文提取仅排除连续至少三页、位置稳定、底部居中、独立且与物理页号一致的数字。PDF 文件本身仍显示页码。注释搜索也使用该提取逻辑。偏移页号、罗马数字和边角页码需要另核。
+- --epub 按 spine 顺序拼接正文，忽略空白后比较。body.equal 为 false 时返回 PDF_LAYOUT_REVIEW，停止写出。额外封面文字、页眉和阅读器插入的文字可能需要复核。没有提供 EPUB 时不推断正文一致。
+- 仅处理支持的单内容流、外层矩形裁切和直接图片绘制。核对跨页图片对象、摘要、位置及尺寸，重新打开两个版本比较文字和 144 dpi 渲染，裁切边界上下各留半个点处理像素取整。未检测到适用记录时不生成文件。先查 written，再使用候选文件。目标已存在时拒绝覆盖。
+- 阅读版转换中，如果 PDF 比 EPUB 多绘制了图片，会自动尝试上述清理。只有重新核对全部图序与图像内容通过时才采用候选文件。其他情况保留原 PDF 和检查结果。单独运行 pdf-layout 不能代替 pdf-images 或人工核查。
+
+### 字图确认
+
+生成 MD 或 TXT 时，在同级 book 子目录得到逐处报告 glyphs.json、待核哈希模板 glyph-map.template.json 和离线核对页 glyph-review.html。图序从 1 开始，按章内全部图片计数。程序识别 s-pic、h-pic 等类别、行高量级的 em/rem 图片和文字中的小幅 GIF、PNG、JPEG。结合像素尺寸、长宽比和上下文排除窄长图版。疑似多字符图计入 possible_compounds 和待核总数，跳过单字候选搜索。核对页会显示局部上下文，单独存入本地 glyph-context.json。小图可能含装饰符号，需看原图确认。
+
+- 本书目录中的 glyph-map.json 或显式 --glyph-map 提供原图完整 SHA-256 到单个汉字的映射。相同字图复用同一结果。单字 alt 与已确认映射冲突时保留原图并提示复核。
+- 尚未确认时，MD 保留行内图，TXT 写入带序号的待核标记。核对页可以手填或点选候选，下载该书本次映射。新映射先另存并通过 --glyph-map 指定。阅读版 EPUB 保留原图，仅按已确认的哈希映射补空 alt。校验器同时检查原图字节和补入的字符，使用外部映射时也要给 cached_source_parity 指定同一份 --glyph-map。
+- 需要候选字时，可在本地安装 Pillow、fonttools、numpy 并指定已有字体。下例按实际安装情况增减 --font。程序按字形相似度返回最多三个候选，分数不代表识别概率。候选不会自动写入正文或映射。
+
+~~~powershell
+# 只用本书已确认的字图比对，或用 --reference 增加另一本书已核定的 glyphs.json
+python -m tools.glyph_candidates --report "$edition/book/glyphs.json" --with-review
+# 也可以额外搜索本机字体
+python -m tools.glyph_candidates --report "$edition/book/glyphs.json" --font C:/Windows/Fonts/simsun.ttc --font C:/Windows/Fonts/simsunb.ttf --font C:/Windows/Fonts/SimsunExtG.ttf --with-review
+# 打开更新后的 glyph-review.html，核对后下载 JSON，再指定实际保存位置
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format md --format txt --glyph-map "$HOME/Downloads/glyph-map.reviewed.json" --json
+~~~
+
+检查报告中的 glyphs.pending 和 glyphs.review_required，并在阅读器中复核字形。所有书目、映射、原图与核对结果留在本地。
+
+### 用上下文和已核样例复查候选
+
+每种字体分别检索、对齐笔画，保留各自的短名单，再合并同一汉字。字库文件内容相同只算一次。多字体一致只作小幅加权，避免压低仅见于扩展字库的字。核对页显示候选的码位、支持字体数、参考图和上下文依据。分数用于排序，不能当作正确率。
+
+~~~powershell
+$glyphs = "$edition/book/glyphs.json"
+$fonts = "simsun.ttc","simsunb.ttf","mingliub.ttc","SimsunExtG.ttf","simkai.ttf","simhei.ttf","NotoSansSC-VF.ttf"
+$fontArgs = foreach ($f in $fonts) {
+    $path = Join-Path "$env:WINDIR/Fonts" $f
+    if (Test-Path $path) { "--font"; $path }
+}
+python -m tools.glyph_candidates --report $glyphs @fontArgs --corpus "$edition/book/fulltext.txt" --with-review
+~~~
+
+- 可多次传入 `--corpus` 指定本地纯文本或词表。程序读取 `glyph-context.json`，在语料里查找空位两侧的连续文字。不同文字同时吻合时不加分。相邻标点、注解和其他空位会截断匹配。语料单独命中的字不会进入候选。
+- 加 `--reference "另一本书/final/reading/book/glyphs.json"` 复用经映射确认的图。保留原目录的图片文件。程序核对字节哈希，跳过相互矛盾的标注。参考图只影响候选，核对后再用映射组装。同一本书做留一验证时，按图片哈希排除同图的全部副本。
+- 多字图和“呈某种形状”引号中的疑似图形单独复核。无可信结果时允许候选为空。即使多个字体一致，引用的异体字也要比对偏旁和原文。程序不会把猜测直接填进核对框。
+- 想固定保留某张图时，在书目目录的 `glyph-preserve.json` 用原图 SHA-256 作键，值填 `diagram`（示意图）、`variant`（已辨读的特殊写法）或 `uncertain`（待考）。也可显式传 `book assemble --glyph-preserve 文件名`。不要同时为同一哈希指定汉字和保留原图。确认新字后先移除对应保留项。
+- Markdown 保留这些原图，TXT 输出带类别及序号的标记。报告的 `resolved` 只统计已转写处数，`preserved` 逐类统计。待考项同时计入 `pending`。阅读版 EPUB 保留所有图片，只给已核单字补充缺失的替代文字。
+
+### 跨书字图库与新书验证
+
+沿用上节的字体参数。请把 SQLite 文件留在本机。每个 `--book` 指向含 `catalog.json`、人工核定的 `glyph-map.json` 和 `chapters/0001.epub` 等章节原件的书目目录。
+
+~~~powershell
+$db = ".local/glyph-library/confirmed.sqlite"
+python -m tools.glyph_library build --db $db --book $bookA --book $bookB
+python -m tools.glyph_library status --db $db
+python -m tools.glyph_candidates --report $glyphs @fontArgs --library $db --corpus "$edition/book/fulltext.txt" --with-review
+~~~
+
+- 更新时只传变动的书。按 `formal_book_id` 整本替换，撤回的标注同步移除。每个哈希必须能在本书的编号章节中找到原图。候选、空值和保留项不入库。只存书号、图片、哈希、像素指纹和单字。
+- 读取时排除目标书。报告上级无目录文件时，用 `--book-id` 指定正式书号。同图按白底灰度像素裁掉空白再比较，不缩放。相同像素只取一份，标注冲突时停用该图。结果仅用于核对。
+- 验证前选好从未参与开发的书，固定代码、字体和图库。对没有映射、保留项或替代文字答案的新书报告，单独制作以原图 SHA-256 为键、汉字或 null 为值的答案文件。不要给测试语料加入答案或校订本。
+
+~~~powershell
+python -m tools.glyph_candidates --report $glyphs @fontArgs --library $db --holdout --score-map $answers --corpus "$edition/book/fulltext.txt"
+~~~
+
+`--holdout` 拒绝混用 `--reference`，跳过图库已收录的同像素图。`--score-map` 在候选计算完成后才读取。`metrics` 分别统计出现次数与不同 SHA-256，列出图库重合数、未标注数、计分数、无候选数和前一、前三命中数。准确率以 `scored` 为分母，无候选计错。对照实验应使用同一批计分样本。按结构能识读、尚不能确认具体码位的古文字继续保留原图。
+
+### 按 EPUB 原图核对 PDF
+
+~~~powershell
+python -m pip install "PyMuPDF>=1.24,<2" "Pillow>=10"
+python wereadlab.py pdf-images "$edition/book.epub" "$edition/book.pdf" --json
+# 仅在确认需要恢复时指定一个尚不存在的文件
+python wereadlab.py pdf-images "$edition/book.epub" "$edition/book.pdf" --restore-to "$edition/restored.pdf" --json
+~~~
+
+比较 EPUB 正文顺序与 PDF 实际绘制的位图，含重复出现的图片。封面也要两边对应。检查尺寸、JPEG 原始字节、其他静态位图的 RGB 和透明度。CSS 背景、矢量绘图及页面裁切不在此项核对范围内。另用下方的 pdf-compare 检查相同版式的页面。
+
+- `PDF_IMAGES_EXACT` 表示上述检查一致。若无差异，不另存副本。
+- `PDF_IMAGES_RESTORED` 表示另存后已重新打开核验。JPEG 恢复需要显式指定 --restore-to，图序、尺寸和图像相似性必须支持唯一对应。建议抽看修复页。
+- `PDF_IMAGES_REVIEW` 表示仍有缺图、顺序或内容差异、映射歧义等问题。检查 issue_codes 和 examples，有未解决项时不生成部分修复副本。
+- 使用 --reading-edition --format pdf 时，Calibre 转换后自动核验。只在透明通道相同、黑底和白底合成逐像素一致且匹配唯一时恢复透明图的原始 RGB。查看 CLI JSON 的 pdf_images，依赖缺失、核验出错或仍需复核会标为 FORMAT_PARTIAL。
+
+### 比较原件与交付 PDF
+
+~~~powershell
+python -m pip install "PyMuPDF>=1.24,<2"
+python wereadlab.py pdf-compare "$edition/book.pdf" "./delivered.pdf" --dpi 108 --json
+~~~
+
+同一进程比较 SHA-256、页数、书签层级与目标、逐页文字、页面尺寸与裁切、旋转、链接区域和目标，以及逐页 RGB 渲染摘要。默认 108 dpi，可选 36–300。仅输出摘要与差异页码，页码从 1 开始。
+
+| 状态 | 含义 | 退出码 |
+| --- | --- | --- |
+| PDF_IDENTICAL | 文件字节相同，各项一致 | 0 |
+| PDF_READING_EQUIVALENT | 文件哈希不同，在所列引擎及分辨率下各项一致 | 0 |
+| PDF_DIFFERENT | 查看 changed_pages、unpaired_pages 和 bookmarks_equal | 2 |
+| PDF_COMPARE_ERROR | 检查依赖、路径、文件有效性、密码或分辨率 | 2 |
+
+重新排版可能改变页数与目标位置。此命令适用于同一版式的原件和交付件，不能代替书籍来源核对。
+
 ## 为什么采用这个结构
 
 - 优先调用 [finlater/weread.koplugin](https://github.com/finlater/weread.koplugin) 独立 Python EPUB 提取脚本（AGPL-3.0 项目，不复制其源码）。其作者曾验证过 134 章及 282 张插图的 EPUB 导出实例。
@@ -30,8 +265,7 @@ python wereadlab.py export $readerUrl --sample 2 --format epub --format md --jso
 python wereadlab.py inspect --latest --json
 # 如果前两章只有扉页、版权页，可额外抽查目录第 5、6 个可读章节（先跳过 4 章）：
 # python wereadlab.py export $readerUrl --sample 2 --skip 4 --format epub --format md --json
-# 两章验证成功后，才运行全书导出：
-# python wereadlab.py export $readerUrl --full --format epub --format pdf --format md --format txt --json
+# 试读通过后按下文保存目录、初始化本书队列并试采，再用上面的分批命令。
 python wereadlab.py status --json
 ```
 
@@ -41,7 +275,7 @@ python wereadlab.py status --json
 
 - `login` 首次安装 Python Playwright（需要联网）并打开本地浏览器供本人扫码；未装 Chromium 时依提示安装一次。**无人值守 Agent 不应尝试自动扫码。**
 - `export` 首次自动浅克隆上游仓库至 `.local/upstream/`。上游不在每次运行时自动更新，保持版本可复现。需要更新时执行 `python wereadlab.py upstream --update`。
-- 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。传 `--full` 才取当前账号实际可读的整书章节。
+- 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。整书任务建议走可断点续跑的章节队列。
 - `inspect --latest --json` 在本地逐章列出标题、文字字符数和图片引用数，**不再联网抓书**。看到 `STRUCTURE_PASS_COMPLETENESS_UNVERIFIED` 只表示结构正常，不证明全文齐全或文字完全正确。
 - 若章节正文已取得但返回 `IMAGE_ASSETS_INCOMPLETE`（CDN 插图未下载、注释图标缺失），**不要先重新抓全书**。程序在新导出时会自动尝试图片修复；旧版留下的 `*.partial.epub` 可独立修复，不再发起章节正文请求：
 

@@ -1,6 +1,6 @@
 """Offline comparison: frozen source chapter EPUBs -> assembled EPUB.
 
-Reads only catalog.json, the verified SQLite queue and local EPUBs. No network,
+Reads the catalog, queue, local EPUBs and optional reviewed glyph map. No network,
 browser session, credentials or book-specific IDs. This proves cached content
 parity, NOT live-reader typography, publisher-master parity or human acceptance.
 """
@@ -19,7 +19,9 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
-from tools.heading_fidelity import dedupe_one_chapter
+from tools.inline_glyphs import read_map
+from tools.image_refs import is_image, reference, xml_images
+from tools.heading_rules import POLICY_CHOICES, POLICY_ORDER, dedupe_with_policy, heading_glyphs
 
 PASS = "P3H_CACHED_SOURCE_PARITY_PASS"
 INCOMPLETE = "P3H_CACHED_SOURCE_PARITY_INCOMPLETE"
@@ -33,26 +35,32 @@ class BodyReader(HTMLParser):
         self.body_depth = 0
         self.skip_depth = 0
         self.chunks: list[str] = []
-        self.images: list[dict[str, str]] = []
+        # HTMLParser.offset tracks the raw column and is reset by newlines.
+        self.body_char_count = 0
+        self.counted_chunks = 0
+        self.images: list[dict[str, str | int]] = []
 
     def handle_starttag(self, tag, attributes):
         tag = tag.lower()
         if tag == "body":
             self.body_depth += 1
-        if tag in {"script", "style"}:
+        if tag in {"script", "style", "noscript"}:
             self.skip_depth += 1
-        if self.body_depth and tag in {"img", "image"}:
+        if self.body_depth and not self.skip_depth and is_image(tag):
             attrs = dict(attributes)
+            # Normalize a whole text run, even if feed() or inline tags split it.
+            self.body_char_count += len(visible_text("".join(self.chunks[self.counted_chunks:])))
+            self.counted_chunks = len(self.chunks)
             self.images.append({
-                "src": attrs.get("src") or attrs.get("href")
-                       or attrs.get("xlink:href") or "",
+                "offset": self.body_char_count,
+                "src": reference(attrs),
                 "alt": attrs.get("alt") or "",
             })
 
     def handle_endtag(self, tag):
         if tag.lower() == "body":
             self.body_depth = max(0, self.body_depth - 1)
-        if tag.lower() in {"script", "style"}:
+        if tag.lower() in {"script", "style", "noscript"}:
             self.skip_depth = max(0, self.skip_depth - 1)
 
     def handle_data(self, value):
@@ -105,16 +113,22 @@ def read_body(markup: str) -> BodyReader:
 
 
 def verify_cached_source(
-    book_dir: Path, compiled_epub: Path, *, inspector=None, heading_policy: str = "v3"
+    book_dir: Path, compiled_epub: Path, *, inspector=None, heading_policy: str = "v3",
+    glyph_map: Path | None = None,
 ) -> dict:
     """Fail closed, return aggregate evidence and issue codes, no original prose."""
-    if heading_policy not in {"v3", "v4", "v5", "v6", "v7"}:
+    if heading_policy not in POLICY_ORDER and heading_policy != "reading":
         raise ValueError("UNKNOWN_HEADING_POLICY")
     if inspector is None:
         from wereadlab import inspect_epub
         inspector = inspect_epub
     book_dir = Path(book_dir)
     compiled_epub = Path(compiled_epub)
+    labels = {}
+    if heading_policy == "reading":
+        default = book_dir / "glyph-map.json"
+        labels = read_map(glyph_map or (default if default.is_file() else None))
+    verified_glyph_alts = 0
     chapters, _catalog = _read_validated_sources(
         book_dir / "chapters.sqlite", book_dir / "catalog.json", inspector
     )
@@ -130,6 +144,7 @@ def verify_cached_source(
         flag("COMPILED_EPUB_STRUCTURE_INVALID")
     if candidate.get("spine_chapters") != len(chapters):
         flag("CHAPTER_COVERAGE_MISMATCH")
+    xml_checked = 0
     body_count = used_refs = deduped = compared = 0
     source_hashes: list[str] = []
     compiled_hashes: list[str] = []
@@ -166,12 +181,9 @@ def verify_cached_source(
                     posixpath.dirname(src_opf), item["href"]
                 ))
                 src_data = source.read(src_name).decode("utf-8-sig")
-                expected_data, changed = dedupe_one_chapter(
-                    src_data, catalog_title=row["chapter_title"],
-                    include_source_h2=(heading_policy in {"v4", "v5", "v6", "v7"}),
-                    include_city_h2=(heading_policy in {"v5", "v6", "v7"}),
-                    include_dash_one_h2=(heading_policy in {"v6", "v7"}),
-                    include_no_id_h2=(heading_policy == "v7")
+                expected_data, changed = dedupe_with_policy(
+                    src_data, catalog_title=row["chapter_title"], policy=heading_policy,
+                    glyphs=heading_glyphs(src_data, source, src_name, labels),
                 )
                 deduped += int(changed)
                 dest_data = book.read(chapter_name).decode("utf-8-sig")
@@ -185,18 +197,31 @@ def verify_cached_source(
                 else:
                     body_count += len(first_text)
                     compared += 1
+                for data, observed in ((expected_data, first), (dest_data, second)):
+                    refs = xml_images(data)
+                    if refs is not None:
+                        xml_checked += 1
+                        if refs != [ref["src"] for ref in observed.images]:
+                            flag("IMAGE_TRAVERSAL_MISMATCH", ordinal)
                 if len(first.images) != len(second.images):
                     flag("IMAGE_REFERENCE_COUNT_MISMATCH", ordinal)
                 for ref_a, ref_b in zip(first.images, second.images):
                     used_refs += 1
-                    if ref_a["alt"] != ref_b["alt"]:
-                        flag("IMAGE_ALT_MISMATCH", ordinal)
+                    if ref_a["offset"] != ref_b["offset"]:
+                        flag("IMAGE_ANCHOR_MISMATCH", ordinal)
                     origin = local_member(src_name, ref_a["src"])
                     target = local_member(chapter_name, ref_b["src"])
                     if not origin or not target or origin not in source.namelist() or target not in names:
                         flag("IMAGE_REFERENCE_UNRESOLVED", ordinal)
-                    elif digest(source.read(origin)) != digest(book.read(target)):
+                        continue
+                    key = digest(source.read(origin))
+                    if key != digest(book.read(target)):
                         flag("IMAGE_CONTENT_MISMATCH", ordinal)
+                    elif ref_a["alt"] != ref_b["alt"]:
+                        if not ref_a["alt"].strip() and labels.get(key) == ref_b["alt"]:
+                            verified_glyph_alts += 1
+                        else:
+                            flag("IMAGE_ALT_MISMATCH", ordinal)
                 hashes, missing = all_manifest_images(source)
                 source_hashes.extend(hashes)
                 if missing:
@@ -213,6 +238,8 @@ def verify_cached_source(
         "normalized_body_characters_matched": body_count,
         "source_proven_generated_h1_removed": deduped,
         "image_reference_pairs_checked": used_refs,
+        "xml_documents_checked": xml_checked,
+        "verified_glyph_alts": verified_glyph_alts,
         "source_manifest_image_entries": len(source_hashes),
         "compiled_manifest_image_entries": len(compiled_hashes),
         "unique_source_image_hashes": len(set(source_hashes)),
@@ -230,13 +257,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Offline cached source EPUB parity checker")
     parser.add_argument("--book-dir", type=Path, required=True)
     parser.add_argument("--compiled", type=Path, required=True)
-    parser.add_argument("--heading-policy", choices=["v3", "v4", "v5", "v6", "v7"], default="v3",
-                        help="v4 secondTitle, v5 txtheading-1-15, v6 secondTitle-1 source H2")
+    parser.add_argument("--heading-policy", choices=POLICY_CHOICES + ("reading",), default="v3",
+                        help=("v4 secondTitle H2, v5 txtheading-1-15 H2, "
+                              "v6 secondTitle-1 H2, v7 no-id secondTitle H2, "
+                              "v8 p2 H2, v9 thirdTitle H3, v10 txtheading-1 H3 "
+                              "(safe inline citations), v11 sectitle-c H2, "
+                              "v12 copyRightTitle H2, v13 firstTitle-1 H1 "
+                              "inside bgColor-3 wrapper"))
+    parser.add_argument("--glyph-map", type=Path, help="Reviewed hash map used for the reading edition")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
         receipt = verify_cached_source(args.book_dir, args.compiled,
-                                       heading_policy=args.heading_policy)
+                                       heading_policy=args.heading_policy, glyph_map=args.glyph_map)
     except (OSError, ValueError, KeyError, IndexError) as exc:
         receipt = {
             "status": INCOMPLETE,

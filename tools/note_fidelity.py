@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
-from tools.heading_fidelity import dedupe_one_chapter
+from tools.heading_rules import POLICY_CHOICES, dedupe_with_policy, heading_glyphs
 
 PASS = "P3J_NOTE_TEXT_ANCHOR_PASS"
 INCOMPLETE = "P3J_NOTE_TEXT_ANCHOR_INCOMPLETE"
@@ -117,7 +117,7 @@ class NoteBody(HTMLParser):
         return normalize("".join(self.fragments))
 
 
-def _spine_xhtml(z: ZipFile) -> str:
+def _spine_name(z: ZipFile) -> str:
     opf, manifest, spine = _find_package(z)
     if len(spine) != 1 or spine[0] not in manifest:
         raise ValueError("RAW_PARTIAL_SPINE_INVALID")
@@ -126,18 +126,25 @@ def _spine_xhtml(z: ZipFile) -> str:
     ))
     if name not in z.namelist() or not name.lower().endswith((".xhtml", ".html")):
         raise ValueError("RAW_PARTIAL_DOCUMENT_MISSING")
-    return z.read(name).decode("utf-8-sig")
+    return name
+
+
+def _spine_xhtml(z: ZipFile) -> str:
+    return z.read(_spine_name(z)).decode("utf-8-sig")
 
 
 def check_notes(book_dir: Path, compiled_epub: Path, *,
                 heading_policy: str = "v3", pdf: Path | None = None,
-                inspector=None) -> dict:
-    if heading_policy not in {"v3", "v4", "v5", "v6", "v7"}:
+                inspector=None, glyph_map=None) -> dict:
+    if heading_policy not in POLICY_CHOICES + ("reading",):
         raise ValueError("UNKNOWN_HEADING_POLICY")
     if inspector is None:
         from wereadlab import inspect_epub
         inspector = inspect_epub
     book_dir, compiled_epub = Path(book_dir), Path(compiled_epub)
+    from tools.inline_glyphs import read_map
+    default = book_dir / "glyph-map.json"
+    labels = read_map(glyph_map or (default if default.is_file() else None)) if heading_policy == "reading" else {}
     rows, _ = _read_validated_sources(
         book_dir / "chapters.sqlite", book_dir / "catalog.json", inspector
     )
@@ -180,12 +187,9 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
                     flag("SELECTED_SOURCE_CRC_INVALID", n)
                     continue
                 source = _spine_xhtml(selected)
-            source, _ = dedupe_one_chapter(
-                source, catalog_title=row["chapter_title"],
-                include_source_h2=(heading_policy in {"v4", "v5", "v6", "v7"}),
-                include_city_h2=(heading_policy in {"v5", "v6", "v7"}),
-                include_dash_one_h2=(heading_policy in {"v6", "v7"}),
-                include_no_id_h2=(heading_policy == "v7"),
+                glyphs = heading_glyphs(source, selected, _spine_name(selected), labels)
+            source, _ = dedupe_with_policy(
+                source, catalog_title=row["chapter_title"], policy=heading_policy, glyphs=glyphs,
             )
             raw_body, src, dst = NoteBody(), NoteBody(), NoteBody()
             raw_body.feed(raw_markup)
@@ -210,6 +214,7 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
                     flag("NOTE_TEXT_MISMATCH", n)
             all_notes.extend(dst.notes)
 
+    footer_pages = []
     pdf_status = "NOT_REQUESTED"
     pdf_unique_found = None
     pdf_occurrences = {"status": "NOT_REQUESTED", "expected": len(all_notes),
@@ -220,7 +225,9 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
         except ImportError as exc:
             raise RuntimeError("PYMUPDF_REQUIRED_FOR_EXPLICIT_PDF_CHECK") from exc
         with fitz.open(Path(pdf)) as doc:
-            text = normalize("".join(page.get_text() for page in doc))
+            from tools.pdf_layout import body_pages
+            pages, footer_pages = body_pages(doc)
+            text = normalize("".join(pages))
         unique = {normalize(label) for label in all_notes}
         pdf_unique_found = sum(bool(s and s in text) for s in unique)
         pdf_status = "PDF_UNIQUE_NOTE_STRINGS_PASS" if pdf_unique_found == len(unique) else "PDF_NOTE_TEXT_INCOMPLETE"
@@ -240,6 +247,7 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
         "repaired_note_markers": repaired_count,
         "notes_text_exact": matches,
         "unique_note_labels": unique_count,
+        "pdf_footer_pages": footer_pages,
         "pdf_text_search_status": pdf_status,
         "pdf_unique_note_labels_found": pdf_unique_found,
         "pdf_note_occurrence_status": pdf_occurrences["status"],
@@ -260,13 +268,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Offline repaired annotation text/anchor audit")
     parser.add_argument("--book-dir", type=Path, required=True)
     parser.add_argument("--compiled", type=Path, required=True)
-    parser.add_argument("--heading-policy", choices=["v3", "v4", "v5", "v6", "v7"], default="v3")
+    parser.add_argument("--heading-policy", choices=POLICY_CHOICES + ("reading",), default="v3")
+    parser.add_argument("--glyph-map", type=Path)
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
         result = check_notes(args.book_dir, args.compiled,
-                             heading_policy=args.heading_policy, pdf=args.pdf)
+                             heading_policy=args.heading_policy, pdf=args.pdf, glyph_map=args.glyph_map)
     except (OSError, ValueError, KeyError, IndexError, RuntimeError) as exc:
         result = {
             "status": INCOMPLETE,

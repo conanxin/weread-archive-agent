@@ -10,6 +10,7 @@ import argparse
 import asyncio
 from datetime import datetime, timezone
 import html
+from hashlib import sha256
 from html.parser import HTMLParser
 import http.cookiejar
 import json
@@ -18,16 +19,20 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
+from tools.image_refs import is_image, reference, xml_images
 from tools.repair_epub_images import repair_epub_images
 from tools.catalog_snapshot import fetch_catalog, save_catalog
 from tools.checkpoint_queue import init_queue, inspect_queue
 from tools.chapter_worker import run_chapter_worker
+from tools.queue_batches import run_batches
+from tools.inline_glyphs import GlyphIndex, glyph_context, inline_candidate, read_map, read_preserve, render_part
 from tools.book_assembly import assemble_book
 from tools.source_parity_audit import audit_live as audit_source_parity, parse_checks as parse_source_checks
 
@@ -196,13 +201,10 @@ class BodyScanner(HTMLParser):
         if name in {"h1", "h2", "h3", "h4", "h5", "h6"} and self.heading_tag is None:
             self.heading_tag = name
             self.heading_parts = []
-        if name in {"script", "style"}:
+        if name in {"script", "style", "noscript"}:
             self.in_hidden += 1
-        if name in {"img", "image"}:
-            a = dict(attrs)
-            src = a.get("src") or a.get("href") or a.get("xlink:href")
-            if src:
-                self.images.append(html.unescape(src))
+        if is_image(name) and not self.in_hidden:
+            self.images.append(reference(dict(attrs)))
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -212,7 +214,7 @@ class BodyScanner(HTMLParser):
                 self.headings.append(heading[:160])
             self.heading_tag = None
             self.heading_parts = []
-        if tag in {"script", "style"} and self.in_hidden:
+        if tag in {"script", "style", "noscript"} and self.in_hidden:
             self.in_hidden -= 1
 
     def handle_data(self, data):
@@ -252,7 +254,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
             opfdir, items, spine, title = epub_index(z)
             report.update(title=title, spine_chapters=len(spine), text_characters=0,
                           manifest_images=sum(x.get("media-type", "").startswith("image/") for x in items.values()),
-                          broken_spine=[], broken_images=[], remote_images=[], image_references=0,
+                          xml_checked=0, image_scan_mismatches=[], broken_spine=[], broken_images=[], remote_images=[], image_references=0,
                           very_short_chapters=[], chapter_summaries=[])
             for index, item_id in enumerate(spine, 1):
                 item = items.get(item_id)
@@ -261,8 +263,14 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
                     report["broken_spine"].append(item_id)
                     continue
                 scanner = BodyScanner()
-                scanner.feed(z.read(path_in_zip).decode("utf-8-sig", errors="replace"))
+                markup = z.read(path_in_zip).decode("utf-8-sig", errors="replace")
+                scanner.feed(markup)
                 scanner.close()
+                refs = xml_images(markup)
+                if refs is not None:
+                    report["xml_checked"] += 1
+                    if refs != scanner.images:
+                        report["image_scan_mismatches"].append(index)
                 report["chapter_summaries"].append({
                     "index": index,
                     "heading": scanner.headings[0] if scanner.headings else "",
@@ -274,6 +282,9 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
                     report["very_short_chapters"].append(index)
                 for src in scanner.images:
                     report["image_references"] += 1
+                    if not src:
+                        report["broken_images"].append(path_in_zip + "#missing-source")
+                        continue
                     local = zip_local_ref(path_in_zip, src)
                     if local is None:
                         report["remote_images"].append(src)
@@ -286,7 +297,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
             report["broken_images"] = sorted(set(report["broken_images"]))
             report["remote_images"] = sorted(set(report["remote_images"]))
             ok = (report["zip_crc_ok"] and report["mimetype_ok"] and bool(spine) and
-                  not report["broken_spine"] and not report["broken_images"] and
+                  not report["image_scan_mismatches"] and not report["broken_spine"] and not report["broken_images"] and
                   not report["remote_images"] and (report["text_characters"] > 0 or report["image_references"] > 0) and
                   (expected is None or len(spine) == expected))
             report["status"] = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED" if ok else "STRUCTURE_INCOMPLETE"
@@ -296,12 +307,24 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
 
 
 class MarkdownWriter(HTMLParser):
-    def __init__(self, document: str, names: set[str], image_map: dict[str, str]):
+    def __init__(self, document: str, names: set[str], image_map: dict[str, str],
+                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None, asset_names=None):
         super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
+        self.parts: list[str | dict] = []
+        self.ordinal = ordinal
+        self.image_index = 0
+        self.references = []
+        self.plate_stack = []
+        self.glyphs = glyphs
+        self.read_image = read_image
+        self.prefix = prefix
+        self.in_paragraph = False
+        self.has_text = False
+        self.leading_icons = []
         self.document = document
         self.names = names
         self.image_map = image_map
+        self.asset_names = asset_names
         self.missing_images: list[str] = []
         self.in_body = False
         self.skip_depth = 0
@@ -316,23 +339,64 @@ class MarkdownWriter(HTMLParser):
             return
         if not self.in_body or self.skip_depth:
             return
+        if tag in {"div", "p", "figure", "figcaption"}:
+            classes = set((dict(attrs).get("class") or "").lower().split())
+            # A caption can itself contain inline glyphs.
+            plate = tag == "figure" or bool(classes & {"qrbodypic", "bodypic", "plate"})
+            caption = tag == "figcaption" or bool(classes & {"imgdescript", "imgtitle", "caption"})
+            self.plate_stack.append((tag, False if caption else plate or self._plate()))
+        if tag == "p":
+            self.in_paragraph = True
+            self.has_text = False
+            self.leading_icons.clear()
         if tag in {"p", "div", "blockquote", "li"}:
             self.parts.append("\n\n" + ("- " if tag == "li" else ""))
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             self.parts.append("\n\n" + "#" * int(tag[1]) + " ")
         if tag == "br":
             self.parts.append("\n")
-        if tag in {"img", "image"}:
+        if is_image(tag):
+            self.image_index += 1
             a = dict(attrs)
-            src = a.get("src") or a.get("xlink:href") or a.get("href")
+            src = reference(a)
+            self.references.append(src)
             if not src:
+                self.missing_images.append("missing-source")
                 return
             original = zip_local_ref(self.document, src)
             if original is None or original not in self.names:
                 self.missing_images.append(src)
                 return
-            local = self.image_map.setdefault(original, f"images/{len(self.image_map)+1:04d}{Path(original).suffix or '.jpg'}")
+            if original not in self.image_map:
+                ext = Path(original).suffix or ".jpg"
+                if self.asset_names is None:
+                    local = f"images/{len(self.image_map)+1:04d}{ext}"
+                else:
+                    digest = sha256(self.read_image(original)).digest()
+                    local = self.asset_names.setdefault(digest, f"images/{len(self.asset_names)+1:04d}{ext}")
+                self.image_map[original] = local
+            local = self.image_map[original]
+            header = self.prefix(original) if self.prefix and not self._plate() else b""
+            explicit = inline_candidate(a, header=header, plate=self._plate())
+            if self.glyphs is not None and inline_candidate(
+                    a, inside_text=self.in_paragraph, header=header, plate=self._plate()):
+                if explicit or self.has_text:
+                    self._confirm_inline()
+                    self.parts.append(self.glyphs.record(self.ordinal, self.image_index, a,
+                                                         self.read_image(original), local))
+                    self.has_text = True
+                    return
+                # Leading unmarked images need actual text in the same paragraph.
+                self.leading_icons.append((len(self.parts), self.image_index, a, original, local))
             self.parts.append(f"\n\n![image]({local})\n\n")
+
+    def _plate(self):
+        return bool(self.plate_stack and self.plate_stack[-1][1])
+
+    def _confirm_inline(self):
+        for pos, number, attrs, original, local in self.leading_icons:
+            self.parts[pos] = self.glyphs.record(self.ordinal, number, attrs, self.read_image(original), local)
+        self.leading_icons.clear()
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -340,43 +404,79 @@ class MarkdownWriter(HTMLParser):
             self.skip_depth -= 1
         elif tag == "body":
             self.in_body = False
+        elif tag == "p":
+            self.in_paragraph = False
+            self.leading_icons.clear()
+        if self.plate_stack and self.plate_stack[-1][0] == tag:
+            self.plate_stack.pop()
 
     def handle_data(self, data):
         if self.in_body and not self.skip_depth:
+            if self.in_paragraph and data.strip():
+                self.has_text = True
+                self._confirm_inline()
             self.parts.append(data)
 
 
-def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = False) -> dict:
+def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = False,
+                       glyph_map: Path | None = None, glyph_preserve: Path | None = None) -> dict:
+    labels = read_map(glyph_map)
+    glyphs = GlyphIndex(labels, read_preserve(glyph_preserve, labels))
     directory.mkdir(parents=True, exist_ok=True)
     output_md = directory / "fulltext.md"
     fragments = []
+    reference_count = 0
     image_map: dict[str, str] = {}
+    asset_names = {}
     missing = []
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
         opfdir, manifest, spine, book_title = epub_index(z)
-        fragments.append("# " + book_title + "\n")
-        for ident in spine:
+        def prefix(name):
+            with z.open(name) as fp:
+                header = fp.read(24)
+                if header.startswith(b"\xff\xd8"):
+                    header += fp.read(65536)
+                return header
+        fragments.append(["# " + book_title])
+        for ordinal, ident in enumerate(spine, 1):
             entry = manifest.get(ident)
             if not entry:
                 continue
             document = posixpath.normpath(posixpath.join(opfdir, entry["href"]))
             if document not in names:
                 continue
-            writer = MarkdownWriter(document, names, image_map)
-            writer.feed(z.read(document).decode("utf-8-sig", errors="replace"))
-            fragments.append("".join(writer.parts).strip())
+            writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
+                                    glyphs=glyphs, read_image=z.read, prefix=prefix, asset_names=asset_names)
+            markup = z.read(document).decode("utf-8-sig", errors="replace")
+            writer.feed(markup)
+            writer.close()
+            refs = xml_images(markup)
+            if refs is not None and refs != writer.references:
+                raise ValueError("MARKDOWN_IMAGE_TRAVERSAL_MISMATCH")
+            reference_count += writer.image_index
+            fragments.append(writer.parts)
             missing.extend(writer.missing_images)
-        for original, local in image_map.items():
+        for local, original in {v: k for k, v in image_map.items()}.items():
             dest = directory / local
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(z.read(original))
-    text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(fragments)).strip() + "\n"
+    snippets = {}
+    for parts in fragments:
+        snippets.update(glyph_context(parts))
+    summary = glyphs.finish(directory, snippets=snippets)
+    rendered = ("".join(map(render_part, parts)).strip() for parts in fragments)
+    text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(rendered)).strip() + "\n"
     output_md.write_text(text, encoding="utf-8")
-    produced = {"md": str(output_md), "images": len(image_map), "unresolved_images": missing}
+    produced = {"md": str(output_md), "images": len(asset_names), "unresolved_images": missing, "glyphs": summary}
+    produced["image_references"] = reference_count
+    produced["repeated_references"] = reference_count - len(missing) - len(asset_names)
+    produced["non_glyph_references"] = reference_count - summary["total"]
     if include_text:
         txt = directory / "fulltext.txt"
-        txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", re.sub(r"(?m)^#{1,6} ", "", text)), encoding="utf-8")
+        plain = re.sub(r"(?m)^#{1,6} ", "", text)
+        plain = re.sub(r"!(\[(?:待核字图|示意图|异体原图|待考字图) \d+\])\([^)]+\)", r"\1", plain)
+        txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", plain), encoding="utf-8")
         produced["txt"] = str(txt)
     return produced
 
@@ -466,6 +566,7 @@ def export_book(args) -> dict:
             converted = markdown_from_epub(epub, destination / prefix,
                                            include_text="txt" in formats)
             artifacts.update({k: v for k, v in converted.items() if k in formats})
+            data["glyphs"] = converted["glyphs"]
             data["markdown_image_count"] = converted["images"]
             if converted["unresolved_images"]:
                 data["markdown_unresolved_images"] = converted["unresolved_images"][:20]
@@ -546,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     cat.add_argument("url", help="从微信读书阅读页面复制的真实 URL")
     cat.add_argument("--output-dir", help="只保存到本地私人目录")
     cat.add_argument("--json", action="store_true")
-    q = sub.add_parser("queue", help="本地章节任务表：只建队与查看状态，不抓正文")
+    q = sub.add_parser("queue", help="本地章节任务表：建队、查看状态或逐章采集")
     qsub = q.add_subparsers(dest="queue_action", required=True)
     qinit = qsub.add_parser("init", help="根据已有 catalog.json 建 SQLite 待处理表")
     qinit.add_argument("--latest", action="store_true")
@@ -560,6 +661,8 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--latest", action="store_true", help="选取最近初始化的本地章节队列")
     qrun.add_argument("--db", help="章节 SQLite 任务表路径")
     qrun.add_argument("--limit", type=int, default=1, help="本次最多处理几章（1-10）")
+    qrun.add_argument("--until-done", action="store_true",
+                      help="要求指定 --db，每批 1-4 章，遇异常停止，末批自动离线复核")
     qrun.add_argument("--retry-failed", action="store_true", help="允许重试 FAILED/INTERRUPTED 章节")
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
@@ -569,6 +672,12 @@ def main(argv: list[str] | None = None) -> int:
     book_assemble = book_sub.add_parser("assemble", help="严格核验章数、UID、SHA 后合并")
     book_assemble.add_argument("--latest", action="store_true")
     book_assemble.add_argument("--db", help="章节任务数据库路径")
+    book_assemble.add_argument("--reading-edition", action="store_true",
+                               help="核实重复标题、恢复分级目录和字图替代文字，写到 final/reading")
+    book_assemble.add_argument("--glyph-map", type=Path,
+                               help="阅读版 EPUB 和 MD/TXT 字图映射 JSON，默认读取本书目录下的 glyph-map.json")
+    book_assemble.add_argument("--glyph-preserve", type=Path,
+                               help="按哈希保留示意图、异体或待考原图，默认读取本书的 glyph-preserve.json")
     book_assemble.add_argument("--max-assets", type=int, default=4000)
     book_assemble.add_argument("--format", action="append", choices=["epub","pdf","md","txt"])
     book_assemble.add_argument("--json", action="store_true")
@@ -608,9 +717,100 @@ def main(argv: list[str] | None = None) -> int:
     inspector.add_argument("--json", action="store_true")
     status = sub.add_parser("status", help="无需账号联网即可查看已有本地任务状态")
     status.add_argument("--json", action="store_true")
+    compare = sub.add_parser("pdf-compare", help="离线比较原件和交付 PDF 的文字、书签、链接及逐页渲染")
+    compare.add_argument("original", type=Path)
+    compare.add_argument("delivered", type=Path)
+    compare.add_argument("--dpi", type=int, default=108)
+    compare.add_argument("--json", action="store_true")
+    cross = sub.add_parser("screen-cross", help="按逐屏回执用两个本机 OCR 引擎复核差异")
+    cross.add_argument("--book-dir", type=Path, required=True)
+    cross.add_argument("--ordinals", type=int, nargs="+", required=True)
+    cross.add_argument("--extra", nargs=2, type=int, action="append", metavar=("ORDINAL", "OFFSET"))
+    cross.add_argument("--glyph-check", action="store_true")
+    cross.add_argument("--live", action="store_true", required=True)
+    cross.add_argument("--json", action="store_true")
+    batch_ocr = sub.add_parser("screen-book", help="Windows 中文 OCR 全书逐屏核验与续跑")
+    batch_ocr.add_argument("--book-dir", type=Path, required=True)
+    batch_ocr.add_argument("--ordinals", type=int, nargs="+")
+    batch_ocr.add_argument("--refresh", action="store_true")
+    batch_ocr.add_argument("--live", action="store_true", required=True)
+    batch_ocr.add_argument("--json", action="store_true")
+    screen = sub.add_parser("screen-audit", help="逐屏 OCR 对照本地章节和两种在线正文")
+    screen.add_argument("--book-dir", type=Path, required=True)
+    screen.add_argument("--ordinal", type=int, required=True)
+    screen.add_argument("--max-screens", type=int, default=60, choices=range(1, 121), metavar="1..120")
+    screen.add_argument("--live", action="store_true", required=True)
+    screen.add_argument("--json", action="store_true")
+    reader = sub.add_parser("reader-audit", help="用在线阅读器核对指定的原始章节")
+    reader.add_argument("--book-dir", type=Path, required=True)
+    reader.add_argument("--ordinals", type=int, nargs="+", required=True)
+    reader.add_argument("--live", action="store_true", required=True)
+    reader.add_argument("--json", action="store_true")
+    audit_cmd = sub.add_parser("format-audit", help="对照冻结章节独立检查各阅读版文件")
+    audit_cmd.add_argument("--book-dir", required=True, type=Path)
+    for option in ("epub", "pdf", "md", "txt", "glyph-map", "glyph-preserve", "cover"):
+        audit_cmd.add_argument("--" + option, type=Path)
+    audit_cmd.add_argument("--json", action="store_true")
+    layout = sub.add_parser("pdf-layout", help="检查分页残留与页脚，可对照 EPUB 正文")
+    layout.add_argument("pdf", type=Path)
+    layout.add_argument("--epub", type=Path)
+    layout.add_argument("--clean-to", type=Path)
+    layout.add_argument("--json", action="store_true")
+    images = sub.add_parser("pdf-images", help="按 EPUB 图序核对 PDF 中的原始 JPEG、像素和透明度")
+    images.add_argument("epub", type=Path)
+    images.add_argument("pdf", type=Path)
+    images.add_argument("--restore-to", type=Path, help="将可明确匹配的 JPEG 或透明图恢复到新 PDF 并复核")
+    images.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "screen-cross":
+        from tools.screen_cross import review
+        try:
+            data = review(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
+                          git_commit(UPSTREAM), args.ordinals, args.extra or (), args.glyph_check)
+        except Exception as exc:
+            data = result("CROSS_INCOMPLETE", error=type(exc).__name__)
+    elif args.command == "screen-book":
+        from tools.screen_book import audit_book
+        data = audit_book(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
+                          git_commit(UPSTREAM), args.ordinals, args.refresh)
+    elif args.command == "screen-audit":
+        from tools.screen_audit import audit as screen_audit
+        data = screen_audit(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
+                            git_commit(UPSTREAM), args.ordinal, args.max_screens)
+    elif args.command == "reader-audit":
+        from tools.reader_audit import audit_reader
+        data = audit_reader(args.book_dir.resolve(), COOKIE, args.ordinals,
+                            UPSTREAM / 'scripts' / 'fetch_weread_epub.py', git_commit(UPSTREAM))
+    elif args.command == "format-audit":
+        from tools.format_audit import audit
+        if not any((args.epub, args.pdf, args.md, args.txt)):
+            parser.error("format-audit 至少指定一种格式")
+        try:
+            data = result(**audit(args.book_dir, epub=args.epub, md=args.md, txt=args.txt,
+                                  pdf=args.pdf, cover=args.cover, glyph_map=args.glyph_map,
+                                  glyph_preserve=args.glyph_preserve))
+        except Exception as exc:
+            data = result("FORMAT_SOURCE_ERROR", error_code=type(exc).__name__)
+    elif args.command == "pdf-layout":
+        from tools.pdf_layout import layout_report
+        try:
+            data = result(**layout_report(args.pdf, args.clean_to, args.epub))
+        except Exception as exc:
+            data = result("PDF_LAYOUT_ERROR", error_code=type(exc).__name__)
+    elif args.command == "pdf-images":
+        from tools.pdf_images import check_images
+        data = result(**check_images(args.epub, args.pdf, args.restore_to))
+    elif args.command == "pdf-compare":
+        from tools.pdf_compare import compare_pdfs
+        try:
+            data = result(**compare_pdfs(args.original, args.delivered, args.dpi))
+        except ImportError:
+            data = result("PDF_COMPARE_ERROR", error_code="PYMUPDF_REQUIRED")
+        except (ValueError, RuntimeError, OSError, TypeError, OverflowError) as exc:
+            code = str(exc) if str(exc) in {"PDF_DPI_OUT_OF_RANGE", "PDF_LOCKED_OR_INVALID"} else type(exc).__name__
+            data = result("PDF_COMPARE_ERROR", error_code=code)
     elif args.command == "login":
         try:
             data = asyncio.run(_login())
@@ -673,23 +873,38 @@ def main(argv: list[str] | None = None) -> int:
         if db is None:
             data = result("QUEUE_NOT_FOUND", action="先运行 catalog 与 queue init")
         else:
-            target = db.parent / "final" / "book.epub"
-            report_path = db.parent / "final" / "book.report.json"
+            output_dir = db.parent / "final"
+            if args.reading_edition:
+                output_dir = output_dir / "reading"
+            target = output_dir / "book.epub"
+            report_path = output_dir / "book.report.json"
             formats = set(args.format or ["epub"])
             formats.add("epub")
             try:
+                default_map = db.with_name("glyph-map.json")
+                mapping = args.glyph_map or (default_map if default_map.is_file() else None)
+                default_keep = db.with_name("glyph-preserve.json")
+                keep = args.glyph_preserve or (default_keep if default_keep.is_file() else None)
+                if keep:
+                    read_preserve(keep, read_map(mapping))
                 data = result(**assemble_book(
                     db_path=db, catalog_path=db.with_name("catalog.json"),
-                    output=target, inspector=inspect_epub, max_total_assets=args.max_assets
+                    output=target, inspector=inspect_epub, max_total_assets=args.max_assets,
+                    reading_edition=args.reading_edition, glyph_map=mapping,
                 ))
                 if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
                     artifacts = {"epub": str(target)}
                     failures = []
                     if "md" in formats or "txt" in formats:
                         converted = markdown_from_epub(
-                            target, target.with_suffix(""),
-                            include_text="txt" in formats
+                            target, target.with_suffix(""), include_text="txt" in formats,
+                            glyph_map=mapping, glyph_preserve=keep,
                         )
+                        data["glyphs"] = converted["glyphs"]
+                        data["markdown_images"] = {k: converted[k] for k in
+                                                   ("images", "image_references", "non_glyph_references", "repeated_references")}
+                        if converted["image_references"] != data["validation"]["image_references"]:
+                            failures.append("MARKDOWN_IMAGE_COUNT_MISMATCH")
                         artifacts.update({k:v for k,v in converted.items() if k in formats})
                         if converted["unresolved_images"]:
                             failures.append("MARKDOWN_UNRESOLVED_IMAGE")
@@ -702,8 +917,21 @@ def main(argv: list[str] | None = None) -> int:
                             proc = run([converter, str(target), str(pdf), "--paper-size", "a4"])
                             if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
                                 artifacts["pdf"] = str(pdf)
+                                if args.reading_edition:
+                                    from tools.pdf_images import check_conversion
+                                    data["pdf_images"] = check_conversion(target, pdf)
+                                    status = data["pdf_images"]["status"]
+                                    if status not in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
+                                        failures.append(status)
                             else:
                                 failures.append("PDF_CONVERSION_FAILED")
+                    if args.reading_edition:
+                        from tools.format_audit import audit
+                        checks = audit(db.parent, glyph_map=mapping, glyph_preserve=keep,
+                                       **{k: Path(v) for k, v in artifacts.items()})
+                        data["format_audit"] = checks
+                        if checks["status"] != "FORMAT_AUDIT_PASS":
+                            failures.append("FORMAT_AUDIT_REVIEW")
                     data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
                     data["artifacts"] = artifacts
                     data["missing_formats"] = failures
@@ -756,24 +984,27 @@ def main(argv: list[str] | None = None) -> int:
                         saved_reader = str(info["book"]["reader_id"])
                         saved_url = "https://weread.qq.com/web/reader/" + saved_reader
                         reader_id(saved_url)
-                        script = ensure_upstream()
-                        data = result(**run_chapter_worker(
-                            db_path=db,
-                            catalog_path=cat,
-                            reader_url=saved_url,
-                            cookie_file=COOKIE,
-                            upstream_script=script,
-                            upstream_sha=git_commit(UPSTREAM),
-                            inspector=inspect_epub,
-                            repairer=repair_epub_images,
-                            limit=args.limit,
-                            retry_failed=args.retry_failed,
-                            sleep=args.sleep,
-                            max_images=args.max_images,
-                        ))
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, json.JSONDecodeError) as exc:
+                        if args.until_done and (args.latest or args.limit > 4):
+                            parser.error("--until-done 要求明确 --db 且 --limit 不超过 4")
+
+                        def batch():
+                            script = ensure_upstream()
+                            return run_chapter_worker(
+                                db_path=db, catalog_path=cat, reader_url=saved_url,
+                                cookie_file=COOKIE, upstream_script=script,
+                                upstream_sha=git_commit(UPSTREAM), inspector=inspect_epub,
+                                repairer=repair_epub_images, limit=args.limit,
+                                retry_failed=args.retry_failed, sleep=args.sleep,
+                                max_images=args.max_images,
+                            )
+
+                        data = result(**run_batches(db, batch, until_done=args.until_done,
+                                                   retry_failed=args.retry_failed))
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error, zipfile.BadZipFile, ET.ParseError) as exc:
             code = str(exc) if str(exc) in {
                 "WORKER_BUSY", "CATALOG_SNAPSHOT_HASH_MISMATCH",
+                "CHAPTER_ARTIFACT_SHA_MISMATCH", "CHAPTER_ARTIFACT_PATH_INVALID",
+                "CHAPTER_CATALOG_QUEUE_COVERAGE_MISMATCH", "QUEUE_CHAPTER_ORDER_MISMATCH",
                 "CATALOG_CHANGED_RECONCILIATION_REQUIRED", "UPSTREAM_SHA_MISMATCH",
                 "CATALOG_OR_QUEUE_MISSING",
             } else type(exc).__name__
@@ -836,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
                             missing_formats.append("pdf: Calibre conversion failed")
                 status = ("FORMAT_PARTIAL" if missing_formats else "IMAGES_REPAIRED") if ready else "IMAGE_ASSETS_INCOMPLETE"
                 data = result(status, image_repair=details, validation=validation,
+                              glyphs=converted["glyphs"] if ready and formats & {"md", "txt"} else None,
                               artifacts=artifacts, missing_formats=missing_formats,
                               note="不会重新抓取章节；EPUB 结构通过仍需核对原书目录和图像内容")
             except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError) as exc:
@@ -859,7 +1091,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

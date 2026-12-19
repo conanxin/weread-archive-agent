@@ -19,9 +19,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+from tools.image_refs import IMAGE_TAG
+
 ALLOWED_IMAGE_HOSTS = {"res.weread.qq.com"}
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
-IMAGE_TAG = re.compile(r"<(?:img|image)\b[^>]*>", re.I | re.S)
 IMAGE_SOURCE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 IMAGE_ALT = re.compile(r"(?<![\w:-])alt\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 PACKAGE_NS = "http://www.idpf.org/2007/opf"
