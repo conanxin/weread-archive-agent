@@ -710,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    reader = sub.add_parser("reader-audit", help="用在线阅读器核对指定的原始章节")
+    reader.add_argument("--book-dir", type=Path, required=True)
+    reader.add_argument("--ordinals", type=int, nargs="+", required=True)
+    reader.add_argument("--live", action="store_true", required=True)
+    reader.add_argument("--json", action="store_true")
     audit_cmd = sub.add_parser("format-audit", help="对照冻结章节独立检查各阅读版文件")
     audit_cmd.add_argument("--book-dir", required=True, type=Path)
     for option in ("epub", "pdf", "md", "txt", "glyph-map", "cover"):
@@ -728,6 +733,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "reader-audit":
+        from tools.reader_audit import audit_reader
+        data = audit_reader(args.book_dir.resolve(), COOKIE, args.ordinals,
+                            UPSTREAM / 'scripts' / 'fetch_weread_epub.py', git_commit(UPSTREAM))
     elif args.command == "format-audit":
         from tools.format_audit import audit
         if not any((args.epub, args.pdf, args.md, args.txt)):
@@ -1035,7 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",
