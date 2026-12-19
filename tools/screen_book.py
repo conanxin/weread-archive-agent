@@ -208,6 +208,7 @@ def run(root, cookie, script, revision, ordinals, folder, pause=0, refresh=False
     completed = {}
     folder.mkdir(parents=True, exist_ok=True)
     catalog, selected, rows = checked_book(root, ordinals)
+    catalog_sha = sha256((root / "catalog.json").read_bytes()).hexdigest()
     book = catalog["book"]
     if not revision or catalog["upstream_sha"] != revision:
         raise ValueError("REVISION")
@@ -318,7 +319,7 @@ def run(root, cookie, script, revision, ordinals, folder, pause=0, refresh=False
                 plain = ET.fromstring(fetch("txt")).find("{*}body")
                 sources = dict(raw=normalized_body(raw), local=normalized_body(local, exported=True),
                                txt="".join(plain.itertext()), rich=normalized_body(fetch("epub")))
-                report = dict(key=key, ordinal=n, **geometry, **optical.compare_screens(lines, sources))
+                report = dict(key=key, ordinal=n, catalog_sha256=catalog_sha, **geometry, **optical.compare_screens(lines, sources))
                 for gap in report["common_gaps"]:
                     gap["confidence"] = None
                 gap = title_gap(entry["title"], sources["txt"], sources["raw"], sources["local"], sources["rich"])
