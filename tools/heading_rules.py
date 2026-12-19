@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 import html
 import re
+import xml.etree.ElementTree as ET
 from typing import Pattern, Sequence
 
 
@@ -537,14 +538,11 @@ def heading_glyphs(markup, archive, document, labels, paths=None):
     """Resolve only glyphs in the leading title group, using the source bytes."""
     import hashlib
     import posixpath
-    import xml.etree.ElementTree as ET
 
-    match = _SPLIT.search(markup)
-    if not labels or not match:
+    if not labels or not _SPLIT.search(markup):
         return {}
-    try:
-        group = ET.fromstring(match["group"])
-    except ET.ParseError:
+    group = _first_group(markup, generated=True)
+    if group is None:
         return {}
     result = {}
     for image in group.iter("img"):
@@ -560,7 +558,7 @@ def heading_glyphs(markup, archive, document, labels, paths=None):
 
 
 _PREFIX = r'<body\b[^>]*>\s*(?P<generated><h1>[^<]+</h1>)\s*'
-_SPLIT = re.compile(_PREFIX + r'(?P<group><div\b[^>]*>.*?</div>)', re.S)
+_SPLIT = re.compile(_PREFIX + r'(?=<div\b)', re.S)
 _PLATE = re.compile(_PREFIX + r'(?P<plate><p\b[^>]*>.*?</p>\s*<h1\b[^>]*>[^<]+</h1>)', re.S)
 
 
@@ -618,18 +616,42 @@ def plate_heading(match, title):
             and normalize_heading(match["generated"]) == title)
 
 
+def _first_group(markup, *, generated):
+    """Inspect the whole first subtree. A nested closing div cannot end a column."""
+    try:
+        root = ET.fromstring(markup)
+    except ET.ParseError:
+        return None
+    body = root if root.tag.rsplit("}", 1)[-1] == "body" else root.find("{*}body")
+    index = int(generated)
+    if body is None or len(body) <= index or (body.text or "").strip():
+        return None
+    if generated and (body[0].tail or "").strip():
+        return None
+    group = body[index]
+    if group.tag.rsplit("}", 1)[-1] != "div":
+        return None
+    for node in group.iter():
+        node.tag = node.tag.rsplit("}", 1)[-1]
+    return group
+
+
+def _lines(group):
+    # Accept a single neutral layout wrapper, never look past a sibling.
+    if (len(group) == 1 and group[0].tag.rsplit("}", 1)[-1] == "div"
+            and not group[0].attrib and not (group[0].tail or "").strip()
+            and not (group[0].text or "").strip()):
+        return group[0]
+    return group
+
+
 def leading_group_size(markup, title, glyphs=None):
     """Only merge TOC labels for a proven leading group; never merge body nodes."""
-    import xml.etree.ElementTree as ET
-    m = re.search(r'<body\b[^>]*>\s*(<div\b[^>]*>.*?</div>)', markup, re.S)
-    if not m:
+    if not re.search(r'<body\b[^>]*>\s*<div\b', markup):
         return 0
-    try:
-        group = ET.fromstring(m[1])
-    except ET.ParseError:
-        return 0
-    if group_verdict(group, normalize_heading(title), glyphs) == "exact":
-        return len(group)
+    group = _first_group(markup, generated=False)
+    if group is not None and group_verdict(group, normalize_heading(title), glyphs) == "exact":
+        return len(_lines(group))
     return 0
 
 
@@ -643,11 +665,17 @@ def container_role(group):
     def tag(n):
         return n.tag.rsplit("}", 1)[-1]
 
-    if group.get("class") not in {"border", "textborder"} or not len(group) or (group.text or "").strip():
+    tokens = set(group.get("class", "").split())
+    if (tag(group) != "div" or len(tokens & {"border", "textborder"}) != 1
+            or not len(group) or (group.text or "").strip() or "data-wr-body" in group.attrib):
+        return "content"
+    group = _lines(group)
+    if not len(group):
         return "content"
     if any(tag(n) not in {"h1", "h2"} or (n.tail or "").strip() for n in group):
         return "content"
-    if any(tag(c) != "img" or c.get("class") != "s-pic" or len(c) for n in group for c in n):
+    if any(len(c) or not ((tag(c) == "img" and c.get("class") == "s-pic")
+                          or (tag(c) == "span" and not c.attrib)) for n in group for c in n):
         return "mixed"
     layout = [(tag(n), frozenset(n.get("class", "").split())) for n in group]
     patterns = [
@@ -668,9 +696,12 @@ def group_verdict(group, target, glyphs):
     if not target:
         return "catalog_title_mismatch"
     parts = []
-    for line in group:
+    for line in _lines(group):
         part = line.text or ""
         for img in line:
+            if img.tag == "span":
+                part += (img.text or "") + (img.tail or "")
+                continue
             char = (glyphs or {}).get(img.get("src"))
             if (img.tag != "img" or img.get("class") != "s-pic" or len(img)
                     or not char or not is_han(char) or img.get("alt", "").strip() not in ("", char)):
@@ -686,11 +717,8 @@ def group_verdict(group, target, glyphs):
 
 
 def split_heading(xhtml, match, title, glyphs):
-    import xml.etree.ElementTree as ET
-
-    try:
-        group = ET.fromstring(match["group"])
-    except ET.ParseError:
+    group = _first_group(xhtml, generated=True)
+    if group is None:
         return xhtml, "invalid_group"
     target = normalize_heading(title)
     if normalize_heading(match["generated"]) != target:

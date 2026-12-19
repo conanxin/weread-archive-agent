@@ -11,9 +11,10 @@ from zipfile import ZipFile
 
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.cached_source_parity import local_member, visible_text as norm
-from tools.chapter_bodies import verify_checkpoint
+from tools.chapter_bodies import verify_checkpoint, verify_single_images
 from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
-from tools.image_refs import is_image, reference
+from tools.image_refs import image_dimensions, is_image, reference
+from tools.plate_layout import audit_drawings, plate_plan
 from tools.inline_glyphs import PRESERVE_LABELS, inline_candidate, is_han, read_map, read_preserve
 
 
@@ -43,6 +44,8 @@ class Chapter:
     images: list = field(default_factory=list)
     boundaries: list = field(default_factory=list)
     book_title: str = ""
+    borders: list = field(default_factory=list)
+    plate_indices: list = field(default_factory=list)
 
 
 def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None, preserve=None):
@@ -67,6 +70,9 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
             paragraph = bool("".join(node.itertext()).strip())
         if node.tag in ("script", "style", "noscript"):
             return
+        border = node.tag == "div" and classes & {"border", "textborder"}
+        if border:
+            start = len(norm("".join(plain))), len(part.images)
         if "data-wr-body" in node.attrib:
             part.boundaries.append((node.get("data-wr-body"), len(norm("".join(plain))), len(part.images)))
         if is_image(node.tag):
@@ -103,6 +109,9 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
         for child in node:
             visit(child, plate, paragraph)
             add(child.tail)
+        if border:
+            part.borders.append((container_role(node), *start,
+                                 len(norm("".join(plain))), len(part.images)))
 
     visit(body)
     part.text, part.md, part.txt = (norm("".join(x)) for x in (plain, md, txt))
@@ -137,6 +146,10 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
             stats["multi"] += 1
             if not verify_checkpoint(path, proof):
                 stats["missing_raw"] += 1
+        elif count and verify_single_images(path, proof):
+            stats["single_image_bindings"] += 1
+        elif count and proof.get("non_note_images"):
+            stats["unverified_image_bindings"] += 1
         with ZipFile(path) as archive:
             [(name, markup)] = documents(archive)
             original = xml_body(markup)
@@ -157,6 +170,21 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 stats["generated_titles"] += 1
             item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
                            glyph_ids=glyph_ids, preserve=preserve)
+            def header(src):
+                with archive.open(local_member(name, src)) as fh:
+                    return fh.read(262144)
+            plan = plate_plan(original, row["chapter_title"], header)
+            if plan:
+                images = (e for e in original.iter() if is_image(e.tag))
+                item.plate_indices = [n for n, image in enumerate(images) if image in plan]
+                stats["full_page_images"] += len(item.plate_indices)
+            # Count the outermost contents once, including nested columns.
+            limit = -1
+            for role, begin, a, end, b in sorted(item.borders, key=lambda r: (r[2], -r[4])):
+                if role == "heading" or a < limit:
+                    continue
+                stats["column_images"] += b - a
+                limit = b
             if (cover and len(original) >= 2 and original[0].get("class") == "bleed-pic"
                     and original[1].tag == "h1" and reason == "exact"
                     and not split_plate(original, row["chapter_title"])):
@@ -193,7 +221,7 @@ def check_epub(path, chapters):
         issues = {}
         for (name, markup), expected in zip(entries, chapters):
             got = observe(z, name, xml_body(markup), expected.ordinal)
-            for key in ("text", "images", "boundaries"):
+            for key in ("text", "images", "boundaries", "borders"):
                 if getattr(expected, key) != getattr(got, key):
                     issues.setdefault(key, []).append(expected.ordinal)
         return issues
@@ -251,7 +279,18 @@ def check_pdf(path, chapters, assets):
         report, _ = _inspect(Images(), doc, False, source_refs=refs)
         if report["issue_count"]:
             issues["images"] = report["issue_codes"]
-        return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"])
+        targets = []
+        index = 0
+        for chapter in chapters:
+            for j in chapter.plate_indices:
+                key = chapter.images[j][0]
+                targets.append((index + j, chapter.ordinal, image_dimensions(assets[key][0])))
+            index += len(chapter.images)
+        problems, widths = audit_drawings(doc, targets)
+        if problems:
+            issues["plate_layout"] = problems
+        return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"],
+                            plate_width_fractions=widths)
 
 
 def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None, glyph_preserve=None):
@@ -276,7 +315,8 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
             checks[name] = dict(ok=False, error=type(exc).__name__)
     if not checks:
         raise ValueError("NO_FORMAT_SELECTED")
-    passed = all(v["ok"] for v in checks.values()) and not stats.get("missing_receipts") and not stats.get("missing_raw")
+    incomplete = any(stats.get(k) for k in ("missing_receipts", "missing_raw", "unverified_image_bindings"))
+    passed = all(v["ok"] for v in checks.values()) and not incomplete
     return dict(status="FORMAT_AUDIT_PASS" if passed else "FORMAT_AUDIT_REVIEW",
                 formats=checks, roles=roles, source=stats, chapters=len(chapters),
                 references=sum(len(c.images) for c in chapters), full_book_confirmed=False)

@@ -24,6 +24,7 @@ import zipfile
 
 from tools.chapter_worker import file_sha256, GOOD_EPUB
 from tools.reading_toc import ReadingTOC
+from tools.plate_layout import apply_plates
 from tools.inline_glyphs import label_images, read_map
 from tools.image_refs import IMAGE_TAG
 
@@ -324,9 +325,10 @@ def assemble_book(
     if reading_edition:
         from tools.heading_rules import reading_heading, heading_glyphs
         labels = read_map(glyph_map)
+        report["plate_layout"] = []
         report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
     toc = ReadingTOC() if reading_edition else None
-    coverage = {"unrecorded": [], "multi_body": []}
+    coverage = {"unrecorded": [], "multi_body": [], "image_only_parts": []}
     report["source_bodies"] = coverage
     checked_images = 0
     chapter_data = []
@@ -341,6 +343,12 @@ def assemble_book(
             from tools.chapter_bodies import verify_checkpoint
             verify_checkpoint(item["file"], record)
             coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
+            for number, part in enumerate(record["bodies"], 1):
+                if not part.get("text") and part.get("images") and not part.get("note_characters"):
+                    coverage["image_only_parts"].append({"ordinal": ordinal, "part": number})
+        else:
+            from tools.chapter_bodies import verify_single_images
+            verify_single_images(item["file"], record)
         if record.get("bodies"):
             # Repair can turn note.png into a span. Only use exact counts when
             # non-note images are known or no note expansion has occurred.
@@ -353,7 +361,7 @@ def assemble_book(
                     raise ValueError("SOURCE_IMAGE_COUNT_SHORTFALL")
                 checked_images += 1
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
-        if 'data-wr-body=' in text and len(record.get("bodies", [])) < 2:
+        if re.search(r'\sdata-wr-body\s*=', text, re.I) and len(record.get("bodies", [])) < 2:
             raise ValueError("MISSING_MULTI_BODY_RECEIPT")
         if reading_edition:
             glyphs = {}
@@ -368,6 +376,15 @@ def assemble_book(
             else:
                 report["headings"]["kept"].append({"ordinal": item["ordinal"], "reason": reason})
             text = toc.add(item["ordinal"], text, item["chapter_title"], glyphs=glyphs)
+            with zipfile.ZipFile(item["file"]) as z:
+                paths = {new: old for old, new, _, _ in assets}
+                def header(src):
+                    key = _resolve_relative("OEBPS/text/chapter.xhtml", src)
+                    with z.open(paths[key]) as fh:
+                        return fh.read(262144)
+                text, plates = apply_plates(text, item["chapter_title"], header)
+            if plates:
+                report["plate_layout"].append({"ordinal": ordinal, "images": plates})
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
     if len(media) > max_total_assets:

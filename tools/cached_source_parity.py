@@ -39,6 +39,8 @@ class BodyReader(HTMLParser):
         self.body_char_count = 0
         self.counted_chunks = 0
         self.images: list[dict[str, str | int]] = []
+        self.border_number = 0
+        self.containers = [0]
 
     def handle_starttag(self, tag, attributes):
         tag = tag.lower()
@@ -46,6 +48,14 @@ class BodyReader(HTMLParser):
             self.body_depth += 1
         if tag in {"script", "style", "noscript"}:
             self.skip_depth += 1
+        if tag == "div" and self.body_depth and not self.skip_depth:
+            attrs = dict(attributes)
+            classes = set((attrs.get("class") or "").split())
+            if classes & {"border", "textborder"} and "data-wr-body" not in attrs:
+                self.border_number += 1
+                self.containers.append(self.border_number)
+            else:
+                self.containers.append(self.containers[-1])
         if self.body_depth and not self.skip_depth and is_image(tag):
             attrs = dict(attributes)
             # Normalize a whole text run, even if feed() or inline tags split it.
@@ -53,11 +63,14 @@ class BodyReader(HTMLParser):
             self.counted_chunks = len(self.chunks)
             self.images.append({
                 "offset": self.body_char_count,
+                "border": self.containers[-1],
                 "src": reference(attrs),
                 "alt": attrs.get("alt") or "",
             })
 
     def handle_endtag(self, tag):
+        if tag.lower() == "div" and not self.skip_depth and len(self.containers) > 1:
+            self.containers.pop()
         if tag.lower() == "body":
             self.body_depth = max(0, self.body_depth - 1)
         if tag.lower() in {"script", "style", "noscript"}:
@@ -209,6 +222,8 @@ def verify_cached_source(
                     used_refs += 1
                     if ref_a["offset"] != ref_b["offset"]:
                         flag("IMAGE_ANCHOR_MISMATCH", ordinal)
+                    if ref_a["border"] != ref_b["border"]:
+                        flag("IMAGE_BORDER_MISMATCH", ordinal)
                     origin = local_member(src_name, ref_a["src"])
                     target = local_member(chapter_name, ref_b["src"])
                     if not origin or not target or origin not in source.namelist() or target not in names:

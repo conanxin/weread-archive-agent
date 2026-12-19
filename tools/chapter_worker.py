@@ -20,7 +20,7 @@ import sys
 from typing import Any, Callable
 
 from tools.catalog_snapshot import load_provider
-from tools.chapter_bodies import evidence, image_evidence, merge_bodies, verify_written
+from tools.chapter_bodies import check_bindings, evidence, image_evidence, merge_bodies, verify_written
 from tools.checkpoint_queue import queue_report
 
 GOOD_EPUB = "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED"
@@ -134,7 +134,7 @@ def _error_code(exc: Exception) -> str:
     """Stable non-sensitive categories. Never output exception text or URLs."""
     message = str(exc).lower()
     for code in (
-        "BODY_PART", "BODY_NESTED_MARKER", "BODY_ORDER_MISMATCH", "BODY_BOUNDARY_INVALID",
+        "BODY_IMAGE_BINDING_MISMATCH", "BODY_PART", "BODY_NESTED_MARKER", "BODY_ORDER_MISMATCH", "BODY_BOUNDARY_INVALID",
         "BODY_TRAILING_CONTENT", "BODY_STRUCTURE_INVALID", "BODY_DUPLICATE_ID", "BODY_IMAGE_MISMATCH", "BODY_TEXT_MISMATCH",
         "IMAGE_ASSETS_INCOMPLETE", "CONTENT_SUSPICIOUS", "TXT_FALLBACK_INCOMPLETE", "STRUCTURE_INCOMPLETE",
         "CATALOG_CHANGED_RECONCILIATION_REQUIRED", "UPSTREAM_CATALOG_CHANGED",
@@ -280,8 +280,10 @@ def _resume_or_capture(
             # before repair changes paths and converts note icons to text.
             from tools.source_parity_audit import _chapter_xhtml
             proof = {"bodies": stats, **image_evidence(xhtml)}
-            if proof["image_order_sha256"] != image_evidence(_chapter_xhtml(staged))["image_order_sha256"]:
+            written = _chapter_xhtml(staged)
+            if proof["image_order_sha256"] != image_evidence(written)["image_order_sha256"]:
                 raise ValueError("BODY_IMAGE_MISMATCH")
+            check_bindings(written, proof)
         tmp = receipt.with_suffix(".tmp")
         tmp.write_text(json.dumps(proof or {"bodies": stats}), encoding="utf-8")
         os.replace(tmp, receipt)
@@ -326,6 +328,9 @@ def _resume_or_capture(
 
     if multi:
         verify_written(source, record, raw=False)
+    elif content_source == "epub" and record.get("image_bindings_sha256"):
+        from tools.source_parity_audit import _chapter_xhtml
+        check_bindings(_chapter_xhtml(source), record)
 
     # Original .partial.epub is retained as the text-fetch checkpoint.
     staged_final = final.with_name(final.name + ".writing")

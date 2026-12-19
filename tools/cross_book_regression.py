@@ -7,7 +7,7 @@ from tools.cached_source_parity import verify_cached_source, PASS
 from tools.format_audit import audit
 
 
-def check_books(books):
+def check_books(books, *, pdf=False):
     results = []
     seen = set()
     for index, directory in enumerate(books, 1):
@@ -23,7 +23,15 @@ def check_books(books):
             epub = base / "book.epub"
             parity = verify_cached_source(directory, epub, heading_policy="reading")
             report = audit(directory, epub=epub, md=base / "book/fulltext.md",
-                           txt=base / "book/fulltext.txt")
+                           txt=base / "book/fulltext.txt", pdf=base / "book.pdf" if pdf else None)
+            row["roles"] = report.get("roles", {})
+            row["source"] = report.get("source", {})
+            if pdf:
+                result = report["formats"]["pdf"]
+                widths = result.get("plate_width_fractions", [])
+                row.update(pages=result.get("pages"), checked_plates=len(widths),
+                           min_plate_width=min(widths, default=None),
+                           plate_issues=result.get("issues", {}).get("plate_layout", []))
             row.update(chapters=parity["chapters_expected"],
                        images=parity["image_reference_pairs_checked"],
                        issues=parity["issue_codes"],
@@ -39,6 +47,8 @@ def check_books(books):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("books", type=Path, nargs="+")
-    result = check_books(parser.parse_args().books)
+    parser.add_argument("--pdf", action="store_true", help="Require each PDF and check physical plate layout")
+    args = parser.parse_args()
+    result = check_books(args.books, pdf=args.pdf)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["passed"] else 2)
