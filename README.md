@@ -63,6 +63,15 @@ python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --js
 - 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
 - FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
 
+### 夹图双行标题与正文位置核验
+
+阅读版识别“纯图、主标题、纯图、副标题”时，允许主标题的样式为 `firstTitle` 或 `firstTitle sigil_not_in_toc`。两行都要有文字，拼合后还须与目录、生成标题相符。保留原图、原来的两行标题及其锚点，目录合成一个入口。夹有图注、未知样式或任一行不符时保留来源内容。
+
+- **正文分段**　`format_audit.source` 的 `continuation_characters`、`continuation_images`、`image_only_continuations` 分别统计第一段以后的非空白字符、图片引用和纯图段。EPUB 对照每段的起止位置、标签和嵌套深度。只移动结束标签也会报 `boundaries`。
+- **专栏**　`column_bindings_sha256` 将边框的起止字符位置、图片序号和内部文字摘要写入同一份回执。单段无图的专栏也会核验。旧回执优先使用原始章节补算，仍无证据的专栏会标为 `unverified_column_bindings`。`column_characters` 和 `column_images` 对嵌套专栏只计一次。纯文本格式的首个差异若落在续段或专栏中，报告会给出 `body` 或 `column` 序号。
+- **图片重复使用**　`distinct_images` 按文件内容去重，`repeated_image_references` 统计每幅图首次出现以后的引用。EPUB 逐章比较图前字符数，带索引的 Markdown 按锚点分别比对。相同图片跨过章节边界也会触发复核。
+- **PDF**　`position_checked` 统计逐次核对的图像。用正文行坐标确定图前字符数，行内图再看字框。仍只能确定范围的次数记为 `position_bounded`。超出范围时，`issues.image_positions` 提供篇目、章内图序、页码和允许的偏移范围。PDF 使用全书偏移量，EPUB 使用章内偏移量。图片总数不一致时先处理数量差异。相邻纯图之间若无文字，具有相同偏移量，仍需结合图序、分页和版面抽查。
+
 ### Windows 逐屏差异复核
 
 先用 screen-book 建立回执。选取有识别差异的目录项，复用原登录状态重新访问在线画面，可能改变阅读进度。需要 Windows 中文 OCR、Playwright Chromium 和 rapidocr-onnxruntime。可选高清比对还需要 Pillow 和微软雅黑。

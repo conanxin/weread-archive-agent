@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 
-def body_pages(doc):
+def body_lines(doc):
     """Remove only isolated physical page numbers in a recurring footer band."""
     import fitz
     pages, candidates = [], {}
@@ -13,7 +13,7 @@ def body_pages(doc):
         for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
             for line in block.get("lines", []):
                 lines.append(("".join(s["text"] for s in line["spans"]), line["bbox"]))
-        pages.append([t for t, box in lines])
+        pages.append(lines)
         w, h = page.rect.width, page.rect.height
         hits = [(k, box) for k, (t, box) in enumerate(lines)
                 if t.strip() == str(i + 1) and box[1] >= .935 * h
@@ -27,10 +27,85 @@ def body_pages(doc):
         for start in (i - 2, i - 1, i):
             if all(j in candidates and abs(candidates[j][1] - bottom) <= 1
                    and abs(candidates[j][2] - size) <= 1 for j in range(start, start + 3)):
-                pages[i][k] = ""
+                pages[i][k] = ("", pages[i][k][1])
                 removed.append(i + 1)
                 break
-    return ["\n".join(lines) for lines in pages], removed
+    return pages, removed
+
+
+def body_pages(doc):
+    pages, removed = body_lines(doc)
+    return ["\n".join(text for text, _ in lines) for lines in pages], removed
+
+
+def _inline_boxes(page):
+    """Load character boxes only on pages where an image intersects a line."""
+    import fitz
+    flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
+    boxes = {}
+    for block in page.get_text("rawdict", flags=flags)["blocks"]:
+        for line in block.get("lines", ()):
+            if line["dir"] == (1, 0):
+                boxes[tuple(line["bbox"])] = [char["bbox"] for span in line["spans"]
+                                             for char in span["chars"] if char["c"].strip()]
+    return boxes
+
+
+def check_image_positions(doc, lines, chapters):
+    """Locate each occurrence independently of resource reuse and stream order.
+
+    A drawing must lie between the same text runs as in the EPUB. Use
+    character boxes for inline images and count any remaining ambiguity.
+    """
+    from tools.cached_source_parity import visible_text
+
+    def anchors():
+        offset = 0
+        for chapter in chapters:
+            for i, (_, position) in enumerate(chapter.images, 1):
+                yield chapter.ordinal, i, offset + position
+            offset += len(chapter.text)
+
+    expected = anchors()
+    offset = checked = bounded = errors = 0
+    examples = []
+    for page, rows in zip(doc, lines):
+        runs = [(len(visible_text(text)), box) for text, box in rows if text]
+        length = sum(n for n, _ in runs)
+        inline = None
+        for image in page.get_image_info():
+            ordinal, index, target = next(expected)
+            x0, y0, x1, y1 = image["bbox"]
+            lower, upper = offset, offset + length
+            for count, box in runs:
+                left, top, right, bottom = box
+                y = (top + bottom) / 2
+                if y < y0 or (y <= y1 and right <= x0 + 2):
+                    lower += count
+                elif y > y1 or left >= x1 - 2:
+                    upper -= count
+                else:
+                    if inline is None:
+                        inline = _inline_boxes(page)
+                    boxes = inline.get(tuple(box), ())
+                    if len(boxes) == count:
+                        # Leave overlapping characters unassigned rather than
+                        # inferring a precise position from extraction order.
+                        for a, _, b, _ in boxes:
+                            if b <= x0 + 1:
+                                lower += 1
+                            elif a >= x1 - 1:
+                                upper -= 1
+            checked += 1
+            if not lower <= target <= upper:
+                errors += 1
+                if len(examples) < 10:
+                    examples.append(dict(ordinal=ordinal, image_index=index, page=page.number + 1,
+                                         expected_offset=target, min_offset=lower, max_offset=upper))
+            elif lower != upper:
+                bounded += 1
+        offset += length
+    return dict(checked=checked, bounded=bounded, mismatches=errors, examples=examples)
 
 
 def _edits(page, following, uses):
