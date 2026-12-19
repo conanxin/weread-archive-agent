@@ -55,6 +55,21 @@ python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --js
 - 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
 - FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
 
+### Windows 全书逐屏 OCR 与断点续跑
+
+在家中电脑的 Windows 环境运行，需已安装简体中文 OCR 语言包、Windows PowerShell 和 Playwright Chromium。命令会使用原有登录会话打开阅读页，可能改变阅读进度。图书目录必须对应已完成采集的队列。
+
+```powershell
+python wereadlab.py screen-book --book-dir $book --live --json
+python wereadlab.py screen-book --book-dir $book --ordinals 3 10 --refresh --live --json
+```
+
+- 默认串行检查整个队列，按 6 章一批复用同一个浏览器和本机识别进程。固定 1440 × 2250 视口，预留跨屏重叠，检查首尾与连续性。页尾出现“下一页”时继续同一章，直到出现“下一章”或末章标志。reader_pages 与 screens 分别统计章内网页数和屏数。同一规范化文本复用对齐计算。Windows OCR 没有逐行置信度，不把占位分数当作概率。
+- 重复第一条命令可续跑。目录、章节、上游版本、本地文件摘要和在线更新时间等绑定到本次回执。完整回执复用前重新核实在线目录。缺少更新时间或网站没有更新元数据时不能保证缓存仍新鲜，使用 --refresh 重查。
+- 章节目录下的 screen-checks 保存每章统计与 book.json。指定部分章节写 selected.json。尚未结束的章节会暂存识别行和坐标至本机的 .partial.json，成功后删除，不保存截图。恢复时重新打开最后一屏，只有像素摘要、位置和高度一致才续接，否则重看该章。避免两个进程同时写同一章节。
+- SCREEN_BOOK_INCOMPLETE 表示仍有未覆盖项。SCREEN_BOOK_REVIEW 表示已走完所选章节，存在待复核差异。只有 SCREEN_BOOK_ALIGNED 返回成功。检查结果中的 missing、errors、reused_chapters、counts，逐章查看 reasons 和 common_gaps。不要仅凭报告数量宣布通过。
+- 分类先查文本版本冲突，再查四路共同差异。对有疑点的章节按行坐标重排复测，保留第一次的判断。ORDER_SENSITIVE 表示重排后对齐，POSSIBLE_EXTRA_TEXT 提示屏幕可能比本地多出文字，OCR_RECHECK 和 LOW_ALIGNMENT 需按屏检查。TXT_VARIANT、IMAGE_OR_SPARSE 分别提示在线纯文本差异、图内文字或少字画面。章末不明确或翻页后画面重复会中止该章。order_check 仅将位置重排后的屏幕与本地章节复核，不能代替第一次四路对照。分类只引导复核，不改原书。
+
 ### 逐屏 OCR 检查多个版本同时漏段
 
 当本地章节和两种在线文字都一样时，可以用登录后的网页版实际显示画面另查一次。使用现有 Playwright Chromium 和本机 RapidOCR（实测 rapidocr-onnxruntime 1.4.4），不依赖云端识别。首次使用需先准备相应依赖。

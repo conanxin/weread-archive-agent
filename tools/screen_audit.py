@@ -1,4 +1,4 @@
-"""Read-only optical check of visible WeRead screens. Never persist pixels or text."""
+"""Read-only optical check of visible WeRead screens. Single-chapter mode keeps recognition in memory."""
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from hashlib import sha256
@@ -25,11 +25,13 @@ def compare_screens(lines, sources):
         word = tokens(text)
         optical += word
         origin.extend([(screen, score)] * len(word))
-    reports, masks = {}, []
+    reports, masks, matches = {}, [], {}
     for name, source in sources.items():
         target = tokens(source)
         mask = bytearray(len(optical))
-        blocks = SequenceMatcher(None, optical, target, autojunk=False).get_matching_blocks()
+        if target not in matches:
+            matches[target] = SequenceMatcher(None, optical, target, autojunk=False).get_matching_blocks()
+        blocks = matches[target]
         for i, j, size in blocks:
             if size >= 5 or size == len(optical) == len(target):
                 mask[i:i+size] = b"1" * size
@@ -101,14 +103,30 @@ def in_illustration(box, regions):
                for left, top, w, h in regions)
 
 
-def walk(page, url, engine, limit, get_frame=stable_frame):
+def walk(page, url, engine, limit, get_frame=stable_frame, *, saved=None, checkpoint=None, navigate=True):
     """Cut overlapping strips at a shared midpoint, never deduplicate by text."""
-    page.goto(url, wait_until="commit", timeout=60000)
+    if navigate:
+        page.goto(url, wait_until="commit", timeout=60000)
     page.locator(".readerChapterContent canvas").first.wait_for(timeout=60000)
     page.wait_for_timeout(2000)
     frames, seen, lines = [], set(), []
     end = 0
-    for screen in range(1, limit + 1):
+    if saved:
+        prior = saved["frames"]
+        offset = max(0, prior[-2]["bottom"] - 160) if len(prior) > 1 else 0
+        g, shot = get_frame(page, url, offset)
+        if (sha256(shot).hexdigest() == saved["last"] and g["total"] == saved["total"]
+                and g["start"] == prior[-1]["top"]):
+            frames = prior
+            lines = saved["lines"]
+            end, total = frames[-1]["bottom"], saved["total"]
+            seen = {bytes.fromhex(x) for x in saved["seen"]}
+        else:
+            page.evaluate("window.scrollTo(0,0)")
+    reused = len(frames)
+    for screen in range(1 + reused, limit + 1):
+        if frames and end >= total - 1:
+            break
         g, shot = get_frame(page, url, max(0, end - 160))
         start = g["start"]
         stop = start + g["height"]
@@ -133,6 +151,9 @@ def walk(page, url, engine, limit, get_frame=stable_frame):
         frames.append({"screen": screen, "top": start, "bottom": stop,
                        "images": g["pictures"], "read_tokens": count})
         end = stop
+        if checkpoint:
+            checkpoint(dict(frames=frames, lines=lines, total=total, last=digest.hex(),
+                            seen=[v.hex() for v in seen]))
         if end >= total - 1:
             break
     for frame in frames:
@@ -142,7 +163,56 @@ def walk(page, url, engine, limit, get_frame=stable_frame):
         frames[i-1]["picture_tokens" if picture else "body_tokens"] += len(tokens(text))
         if not picture:
             body.append((i, text, conf))
-    return {"screens": frames, "height": total, "reached_end": end >= total - 1}, body
+    return {"screens": frames, "resumed_screens": reused, "height": total, "reached_end": end >= total - 1}, body
+
+
+def walk_chapter(page, url, engine, limit, get_frame=stable_frame, *, saved=None, checkpoint=None):
+    """A chapter may have multiple independently scrolling reader pages at the same URL."""
+    frames, lines, completed = [], [], []
+    prior = saved.get("pages", []) if saved else []
+    height = reused = 0
+    done = False
+    while len(frames) < limit:
+        index = len(completed)
+        restored = prior[index] if index < len(prior) else None
+        active = restored
+
+        def save(data):
+            nonlocal active
+            active = data
+            if checkpoint:
+                checkpoint({"pages": completed + [data]})
+
+        info, rows = walk(page, url, engine, limit-len(frames), get_frame,
+                          saved=restored, checkpoint=save, navigate=index == 0)
+        if restored and not info["resumed_screens"]:
+            prior = []
+        if not active or any(active["last"] == p["last"] for p in completed):
+            raise ValueError("REPEATED_FRAME")
+        completed.append(active)
+        base = len(frames)
+        lines.extend((base+i, t, c) for i, t, c in rows)
+        frames.extend(dict(s, screen=base+s["screen"], part=index+1,
+                           top=height+s["top"], bottom=height+s["bottom"]) for s in info["screens"])
+        height += info["height"]
+        reused += info["resumed_screens"]
+        if not info["reached_end"]:
+            break
+        footer = page.locator(".readerFooter")
+        label = footer.inner_text(timeout=8000)
+        if "下一页" not in label:
+            if "下一章" not in label and not page.locator(".readerFooter_last_page").count():
+                raise ValueError("UNKNOWN_FOOTER")
+            done = True
+            break
+        if len(frames) >= limit:
+            break
+        footer.get_by_text("下一页", exact=True).first.click(timeout=10000)
+        page.wait_for_timeout(1800)
+        if page.url != url:
+            raise ValueError("CHAPTER_CHANGED")
+    return {"screens": frames, "height": height, "reached_end": done,
+            "reader_pages": len(completed), "resumed_screens": reused}, lines
 
 
 def audit(root, cookie, script, revision, ordinal, limit=60):
@@ -185,7 +255,7 @@ def audit(root, cookie, script, revision, ordinal, limit=60):
                 ctx = browser.new_context(viewport={"width": 1000, "height": 1200},
                                           device_scale_factor=1)
                 ctx.add_cookies(auth)
-                geometry, lines = walk(ctx.new_page(), url, engine, limit)
+                geometry, lines = walk_chapter(ctx.new_page(), url, engine, limit)
                 report.update(geometry)
             finally:
                 browser.close()
