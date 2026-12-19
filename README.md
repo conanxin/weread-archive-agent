@@ -55,6 +55,21 @@ python wereadlab.py format-audit --book-dir $book --pdf "$edition/book.pdf" --js
 - 对另行加入封面、使用 p0 起始锚点、图片按哈希去重并从 0000 编号、TXT 采用图名占位的索引版，可增加 --cover cover.jpg 并指定相应成品。仅用于这一版式，封面需指向原始图片。
 - FORMAT_AUDIT_PASS 只覆盖指定格式。FORMAT_AUDIT_REVIEW 时查看各格式 issues，first_mismatch 是首个不一致的队列编号，0 表示单列封面。缺失或损坏的一份成品不会阻止检查其它格式。FORMAT_SOURCE_ERROR 表示来源证据本身无法通过。日志只输出汇总和编号，不能替代原书视觉核验。
 
+### 逐屏 OCR 检查多个版本同时漏段
+
+当本地章节和两种在线文字都一样时，可以用登录后的网页版实际显示画面另查一次。使用现有 Playwright Chromium 和本机 RapidOCR（实测 rapidocr-onnxruntime 1.4.4），不依赖云端识别。首次使用需先准备相应依赖。
+
+```powershell
+python wereadlab.py screen-audit --book-dir $book --ordinal 4 --live --max-screens 60 --json
+```
+
+每次指定一个队列序号。按章节 UID 打开真实阅读页，可能改变阅读进度。仅支持纵向滚动模式。依次滚动正文并等待画面稳定，裁掉工具栏，按相邻屏重叠区的中线分配文字。主程序不将图片或识别文本写入报告。大图区域内识别的文字另计入 picture_tokens，避免和正文混算。图中文字达到 8 个字符或单屏正文不足 8 个字符都交给人工复核。每屏编号从 1 开始，top、bottom 为章内纵向像素位置。屏数上限为 120。
+
+- SCREEN_TEXT_ALIGNED 表示已到章末，各来源与 OCR 双向对齐率均至少 97%，且没有达到阈值的共同缺口或弱屏。只对当前章的文字做近似判断，不能证明逐字准确或插图完整。
+- SCREEN_REVIEW 提示复核。common_gaps 的 offset 从 1 开始，按去掉标点、空白后的识别字符计。连续至少 8 个字符在四路比对中均无可靠匹配，且左右各有 5 字匹配、平均行置信度至少 0.90 时标记 SHARED_GAP_CANDIDATE。先对照指定屏和原图，排除图内文字、识别错误及阅读器提示，再决定是否补录。其他缺口保留为 CHECK_OCR_OR_EDGE。
+- SCREEN_INCONCLUSIVE 表示未完成。达到屏数上限、滚动跳跃、重复画面、页面变化或加载不稳定都不能作为通过证据。此时查看 stage 和 reason。
+- OCR 不替代 reader-audit。短缺字、标点、异体字、图内文字、网页也省去的内容仍可能漏检。书籍与屏幕之间的差异不自动写回。
+
 ### 采集后独立核对在线阅读器
 
 在装订前执行。先运行 `python wereadlab.py doctor --json`，使用采集时已登录的本机环境、固定上游版本与对应书籍目录。每次明确选择 1 至 6 个队列序号，按批串行运行。浏览器会打开真实阅读页，平台可能记录阅读进度。全程只读本地章节，不写回会话或改动队列。

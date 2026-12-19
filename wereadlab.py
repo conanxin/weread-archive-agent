@@ -710,6 +710,12 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("delivered", type=Path)
     compare.add_argument("--dpi", type=int, default=108)
     compare.add_argument("--json", action="store_true")
+    screen = sub.add_parser("screen-audit", help="逐屏 OCR 对照本地章节和两种在线正文")
+    screen.add_argument("--book-dir", type=Path, required=True)
+    screen.add_argument("--ordinal", type=int, required=True)
+    screen.add_argument("--max-screens", type=int, default=60, choices=range(1, 121), metavar="1..120")
+    screen.add_argument("--live", action="store_true", required=True)
+    screen.add_argument("--json", action="store_true")
     reader = sub.add_parser("reader-audit", help="用在线阅读器核对指定的原始章节")
     reader.add_argument("--book-dir", type=Path, required=True)
     reader.add_argument("--ordinals", type=int, nargs="+", required=True)
@@ -733,6 +739,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         data = doctor()
+    elif args.command == "screen-audit":
+        from tools.screen_audit import audit as screen_audit
+        data = screen_audit(args.book_dir.resolve(), COOKIE, UPSTREAM / "scripts" / "fetch_weread_epub.py",
+                            git_commit(UPSTREAM), args.ordinal, args.max_screens)
     elif args.command == "reader-audit":
         from tools.reader_audit import audit_reader
         data = audit_reader(args.book_dir.resolve(), COOKIE, args.ordinals,
@@ -1044,7 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",
