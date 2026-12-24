@@ -724,6 +724,11 @@ def main(argv: list[str] | None = None) -> int:
     health.add_argument("--ordinals", type=int, nargs="+", help="指定 1 至 3 个已完成的队列序号")
     health.add_argument("--live", action="store_true", required=True)
     health.add_argument("--json", action="store_true")
+    spot = sub.add_parser("spot-check", help="抽查已完成的书，重取几章，找出采集时漏掉的正文或图片")
+    spot.add_argument("--book-dir", type=Path, nargs="+", required=True, help="一次最多 5 本")
+    spot.add_argument("--ordinals", type=int, nargs="+", help="只查一本时，指定 1 至 3 个队列序号")
+    spot.add_argument("--live", action="store_true", required=True)
+    spot.add_argument("--json", action="store_true")
     source_audit = sub.add_parser("source-audit", help="私有少量章节来源重读与归档正文对照")
     source_audit.add_argument("--latest", action="store_true")
     source_audit.add_argument("--book-dir", help="已有私有书籍目录；与 --latest 二选一")
@@ -926,6 +931,19 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "spot-check":
+        from tools.spot_check import MAX_BOOKS, spot_check
+        if len(args.book_dir) > MAX_BOOKS:
+            parser.error(f"--book-dir 一次最多 {MAX_BOOKS} 本")
+        if args.ordinals and len(args.book_dir) > 1:
+            parser.error("--ordinals 只能用于一本书")
+        try:
+            script = ensure_upstream()
+        except RuntimeError as exc:
+            data = result("UPSTREAM_ERROR", reason=str(exc))
+        else:
+            data = result(**spot_check(book_dirs=args.book_dir, cookie_file=COOKIE,
+                                       upstream_script=script, ordinals=args.ordinals))
     elif args.command == "health-check":
         from tools.health_check import check_health
         try:
@@ -1169,7 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"HEALTH_OK", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

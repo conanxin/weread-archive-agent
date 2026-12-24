@@ -132,7 +132,9 @@ class ExportTests(Base):
         self.assertNotIn("--full", start)
 
 
-class HealthTests(Base):
+class BookBase(Base):
+    """A finished four-chapter book."""
+
     def setUp(self):
         super().setUp()
         del upstream.CHAPTERS[1]
@@ -150,6 +152,8 @@ class HealthTests(Base):
         self.assertEqual(done["complete"], 4)
         upstream.CALLS.clear()
 
+
+class HealthTests(BookBase):
     def check(self, **kwargs):
         return check_health(book_dir=self.book, cookie_file=self.cookie, sleep=0,
                             upstream_script=self.root / "x.py", provider=upstream, **kwargs)
