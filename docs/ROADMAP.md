@@ -100,7 +100,7 @@ Status date: 2026-12-24. Scope: personal-scale local automation; optional NAS an
 - [x] 指定父目录的 Drive 上传适配器、本地 OAuth 启用与合成测试（PR #42、#44）。
 - [x] Windows 远程连接的诊断与有界恢复（PR #46、#47）。
 - [ ] 用本人 OAuth 客户端运行 `tools.drive_live_smoke`，取得 `P8C_LOCAL_ADAPTER_REAL_API_PASS`。
-- [ ] 处理仍未合并的 PR #48（PDF 注释匹配前去除页码）。
+- [x] PDF 注释匹配前去除页码：由 `tools/pdf_layout.py` 处理，PR #48 不再需要，已关闭；回归测试见 PR #62。
 
 ## 阅读版与分层核验｜2026-12-17 至 12-20（PR #55–#60）
 
