@@ -1,0 +1,70 @@
+# 合并成书与阅读版
+
+[← 返回 README](../../README.md) · [文档索引](../README.md)
+
+所有章节都是 `COMPLETE` 之后，把它们合并成一本书。默认组装保留原始标题；加 `--reading-edition` 会整理重复标题、恢复分级目录，单独写到 `final/reading`。
+
+命令都在仓库根目录的 PowerShell 中运行。先指定本书目录，后文沿用这些变量：
+
+```powershell
+$book = ".local/library/BOOK_ID"       # 换成本书的实际目录
+$edition = "$book/final/reading"      # 阅读版输出目录
+```
+
+## 合并已验收的章节（不访问微信读书）
+
+所有目录中被选中的章节均已在 SQLite 标记 `COMPLETE`，并有通过 SHA256 的本地独立 EPUB 后，才能运行：
+
+```powershell
+python wereadlab.py queue status --db "$book/chapters.sqlite" --json
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --format epub --format md --format pdf --json
+```
+
+- 若仍有待处理或失败章节，返回 `ASSEMBLY_NOT_READY`，不生成冒充完整的 EPUB。
+- 合并前逐章复核文件 SHA256、目录 UID/排序和 EPUB 基本结构；各章同名插图使用独立目录，防止覆盖。
+- CSS 里引用但未包含于原章包的装饰图资源会显式记录为 `CSS_DECORATION_UNAVAILABLE` 并在合并版用 `none` 降级，原始章 EPUB 保留。这意味着图文阅读能力可用，但部分视觉效果仍需原网页对照。
+- 生成 `.local/library/<reader-id>/final/book.epub`、`book.pdf`、`book/fulltext.md` 和 `book.report.json`。状态 `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` 仍须人工抽查首章、中间章、末章及图文顺序，**不等于 `FULL_BOOK_CONFIRMED`**。
+- 不会触发公开发布或自动 Drive 上传；后续步骤见[私有云盘交付核验](private-delivery.md)。
+
+## 生成并核对阅读版
+
+```powershell
+python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format epub --format md --format txt --json
+python -m tools.cached_source_parity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub" --heading-policy reading
+```
+
+默认组装保留原始标题。`--reading-edition` 单独写入 final/reading，重复运行会更新该候选目录。可加 `--format` pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性且与目录和原书标题三方一致的工具 H1。中间仅允许已识别的纯图扉页结构。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+
+## 目录和多份正文
+
+同一段内重复的 ID 只在未发现引用时自动处理。首处保留，后续位置改用不冲突的 ID。若有链接等指向重名标识，工具会报告 `BODY_DUPLICATE_ID_REFERENCED`。图片标签中重复的同名同值属性只保留一次，遇到不同值会报告 `BODY_ATTRIBUTE_CONFLICT`。可在 `source_bodies.markup_repairs` 查看修正过的条目和计数。
+
+续跑会复查多段回执、原始章节和已写出的章节。缺少回执但仍有多段标记时，`MISSING_MULTI_BODY_RECEIPT` 会阻止复用。若原始响应和回执都没有记录某一段，离线核验无法推断这一段是否存在。
+
+- 阅读版按正文 H1–H6 层级生成 EPUB 导航和 NCX。比如某辑的首篇与辑名共用一个条目，两个标题会分别指向对应位置。保留原有锚点，为缺少 ID 的标题生成不重复的 ID。两棵目录的顺序、层级、标题和目标会交叉核对。
+- 在 `book.report.json` 查看 `toc.entries`、`roots` 和 `depth`。首标题无法匹配目录或目标 ID 有冲突时保留章节入口，检查 `toc.review_ordinals`。同名小节仍可各有入口。目录项数可以多于章节包数。
+- 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
+- `chapters/NNNN.bodies.json` 记录各段文字数、注释字数和图片数，多段时还记录核对摘要。`source_bodies.multi_body` 列出多段条目，`unrecorded` 列出缺少证据的旧缓存。旧章节包可能早已缺页，需要用保留的原始响应或重新取得的来源复核对应条目。单靠重新组装无法还原缺失内容。
+
+对 XHTML 中嵌套的 img 和 SVG image，按出现顺序保留重复引用。XML 可解析时，另用元素树核对流式扫描的结果。组装时检查可用的来源图片计数和整书引用总数，发现缺图会停止。看 CLI JSON 的 `image_receipts_checked` 和 `markdown_images`，后者区分文件数、引用次数和非字图引用次数。历史缓存若没有图片计数，仍需要与原来源核对。
+
+## 章首夹图标题与同宽长图
+
+章首为「图、章号、章名、图」时，要求两行标题使用已识别的样式，合起来与目录一致，且图内无夹文。仅去除额外生成的标题，保留两行原文、定位标识和前后图片。阅读目录与带封面索引版的 Markdown、TXT 核验使用同一顺序。
+
+阅读版将连续的同宽窄图按原序成组排版，每张图仍独立保存。候选限于无图注的单图 `qrbodyPic`，宽至少 650 像素，高宽比在 [0.07, 0.31) 内，与首图高度相差不超过 10%，累计高度不超过宽度的 1.24 倍。遇到分段、正文或显式分页会断开。查看 `scroll_layout` 的章节号和章内图序（从 1 计数）。PDF 核验会报告跨页的 `split_scroll`。尺寸规则只能识别排版候选，图像内容仍需看图确认。
+
+## 同名边框和整页表图
+
+- 阅读版按完整子树区分 border 和 textborder 中的标题与专栏。只有指定的纯标题结构且生成标题、原题、目录三者一致时，才去掉生成的 H1。允许一层无属性布局容器和纯文字 span。多余的段落、尾文、图注和未知标记均保留。EPUB 另查边框起止处的字符数和图片序号。
+- 名录、年表、导视图等标题或独立的“续表”是线索。仅处理无普通正文、每块一张大图的连续版面。至少 600 × 500 像素，宽高比在 0.45 到 2.7 之间。按比例利用版心，并为标题留出空间。续表另起一页，表题跟图。对另起一页的纯图段，若 bodyPic 内只有一幅窄高图，按可用高度约束图宽并去除额外行距，避免前面多出空页。既有章节文件保持原样。
+- plate_layout 列出命中的章节，format_audit.formats.pdf.plate_width_fractions 是实际绘制宽度占纸宽的比例。按图片出现顺序检查缺图、过小、拉伸、越出页面和多张表图同页。宽度下限取纸宽的 68% 与按原比例占纸高 72% 对应宽度中的较小值，宽高比相对误差容许 3%。检测边界框不能证明图内文字清晰或内部剪裁路径正确，特殊版式仍需抽看。
+
+## 分行标题与图片复用
+
+阅读版支持 bleed-pic 纯图片段后接 firstTitle，也支持「图、主标题、图、副标题」和两行 H2（fourthTitle title-l 与 secondTitle）。后两种需命中指定样式且合题与目录一致，才移除工具补出的重复标题。保留所有原图和锚点。已验证的分行标题在导航中合成一项，指向首行，正文保留分行。独立标题组单列。标题容器夹有段落、图注或未知元素时保留工具标题。
+
+Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。markdown_images 中 images 是独立文件数，image_references 是总引用数，repeated_references 是成功解析的复用次数。缓存对照还检查图前去空白字符数，位置变化报告 `IMAGE_ANCHOR_MISMATCH`。此项不能证明屏幕上的几何位置一致。
+
+阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 `--glyph-map`。旧版标题策略不变。
