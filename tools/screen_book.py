@@ -12,7 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from tools import screen_audit as optical
-from tools.catalog_snapshot import load_provider
+from tools.extraction import load_provider
 from tools.chapter_worker import _online_chapter_map, file_sha256
 from tools.reader_audit import checked_book, title_gap
 from tools.source_parity_audit import _chapter_xhtml, normalized_body

@@ -31,6 +31,7 @@ from tools.repair_epub_images import repair_epub_images
 from tools.catalog_snapshot import fetch_catalog, save_catalog
 from tools.checkpoint_queue import init_queue, inspect_queue
 from tools.chapter_worker import run_chapter_worker
+from tools.extraction import fetch_export_epub, load_provider
 from tools.queue_batches import run_batches
 from tools.inline_glyphs import GlyphIndex, glyph_context, inline_candidate, read_map, read_preserve, render_part
 from tools.book_assembly import assemble_book
@@ -521,7 +522,10 @@ def export_book(args) -> dict:
     destination = (Path(args.output_dir).resolve() if args.output_dir else LIBRARY / book_key)
     destination.mkdir(parents=True, exist_ok=True)
     skipped = int(getattr(args, "skip", 0))
-    prefix = "full" if args.full else f"sample-{args.sample}" + (f"-skip-{skipped}" if skipped else "")
+    min_words = 0 if args.full else int(getattr(args, "min_words", 0))
+    prefix = "full" if args.full else (
+        f"sample-{args.sample}" + (f"-skip-{skipped}" if skipped else "")
+        + (f"-min-{min_words}" if min_words else ""))
     epub = destination / f"{prefix}.epub"
     job_path = destination / f"{prefix}.report.json"
     formats = set(args.format or ["epub"])
@@ -530,26 +534,44 @@ def export_book(args) -> dict:
                   created_at=datetime.now(timezone.utc).isoformat(),
                   scope=prefix, skipped_chapters=skipped, formats_requested=sorted(formats), provider="finlater-epub",
                   upstream_repo=UPSTREAM_REPO)
-    if not COOKIE.is_file() and not epub.is_file():
+    try:
+        prior = json.loads(job_path.read_text(encoding="utf-8")) if job_path.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        prior = {}
+    # Files written before per-chapter receipts may hold only the first segment
+    # of each chapter, so they are never reported as ready again.
+    reusable = (epub.is_file() and bool(prior.get("chapters_fetched"))
+                and prior.get("epub_sha256") == sha256(epub.read_bytes()).hexdigest())
+    if epub.is_file() and not reusable and args.full and not args.force:
+        return {**data, "status": "EXPORT_RECEIPT_MISSING",
+                "action": "旧版整本导出可能缺少正文，已保留原文件。请改用章节队列，或加 --force 重新导出"}
+    if not COOKIE.is_file() and not reusable:
         return save_report(job_path, {**data, "status": "LOGIN_REQUIRED", "action": "python wereadlab.py login"})
     try:
-        if args.force or not epub.exists():
+        if args.force or not reusable:
             script = ensure_upstream()
             data["upstream_sha"] = git_commit(UPSTREAM)
             staged = destination / f"{prefix}.partial.epub"
-            command = [sys.executable, str(script), "--reader-url", args.url,
-                       "--cookie-file", str(COOKIE), "--save-cookies", str(COOKIE),
-                       "--output", str(staged), "--sleep", str(args.sleep)]
-            if not args.full:
-                command.extend(["--limit", str(args.sample)])
-                if skipped:
-                    command.extend(["--skip", str(skipped)])
-            proc = run(command, cwd=UPSTREAM)
-            # The upstream output is locally retained; never commit this file.
-            (destination / f"{prefix}.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
-            if proc.returncode or not staged.is_file():
-                return save_report(job_path, {**data, "status": classify_error(proc.stdout + proc.stderr),
-                                              "action": "Inspect local report/log and fix the indicated cause"})
+            staged.unlink(missing_ok=True)
+            # Kept on this computer only; it names chapters, so never commit it.
+            with (destination / f"{prefix}.log").open("w", encoding="utf-8") as log:
+                try:
+                    fetched = fetch_export_epub(
+                        provider=load_provider(script), reader_url=args.url, cookie_file=COOKIE,
+                        output=staged, sleep=args.sleep, skip=skipped, min_words=min_words,
+                        limit=0 if args.full else args.sample,
+                        log=lambda line: print(line, file=log, flush=True))
+                except Exception as exc:
+                    print(f"{type(exc).__name__}: {exc}", file=log)
+                    return save_report(job_path, {
+                        **data, "status": classify_error(str(exc)), "error_type": type(exc).__name__,
+                        "action": "Inspect local report/log and fix the indicated cause"})
+            data["chapters_fetched"] = fetched["chapters"]
+            if fetched["suspicious_chapters"]:
+                return save_report(job_path, {
+                    **data, "status": "CONTENT_SUSPICIOUS",
+                    "suspicious_chapters": fetched["suspicious_chapters"],
+                    "action": "正文远少于目录字数，未生成成品。请改用章节队列，它会尝试 TXT 备用通道"})
             validated = inspect_epub(staged, args.expected_chapters or (None if args.full else args.sample))
             if validated["status"] != "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED" and (
                 validated.get("broken_images") or validated.get("remote_images")
@@ -567,15 +589,13 @@ def export_book(args) -> dict:
                 status = "IMAGE_ASSETS_INCOMPLETE" if data.get("image_repair") else "STRUCTURE_INCOMPLETE"
                 return save_report(job_path, {**data, "status": status, "validation": validated})
             staged.replace(epub)
-        elif job_path.is_file():
-            try:
-                prior = json.loads(job_path.read_text(encoding="utf-8"))
-                data["upstream_sha"] = prior.get("upstream_sha")
-            except (OSError, json.JSONDecodeError):
-                pass
+        else:
+            data["upstream_sha"] = prior.get("upstream_sha")
+            data["chapters_fetched"] = prior["chapters_fetched"]
         validated = inspect_epub(epub, args.expected_chapters or (None if args.full else args.sample))
         if validated["status"] != "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED":
             return save_report(job_path, {**data, "status": "STRUCTURE_INCOMPLETE", "validation": validated})
+        data["epub_sha256"] = sha256(epub.read_bytes()).hexdigest()
         artifacts = {"epub": str(epub)}
         missing_formats = []
         if "md" in formats or "txt" in formats:
@@ -697,6 +717,11 @@ def main(argv: list[str] | None = None) -> int:
     book_assemble.add_argument("--max-assets", type=int, default=4000)
     book_assemble.add_argument("--format", action="append", choices=["epub","pdf","md","txt"])
     book_assemble.add_argument("--json", action="store_true")
+    health = sub.add_parser("health-check", help="重取一本已完成书的两章，判断提取脚本是否仍然可用")
+    health.add_argument("--book-dir", type=Path, required=True)
+    health.add_argument("--ordinals", type=int, nargs="+", help="指定 1 至 3 个已完成的队列序号")
+    health.add_argument("--live", action="store_true", required=True)
+    health.add_argument("--json", action="store_true")
     source_audit = sub.add_parser("source-audit", help="私有少量章节来源重读与归档正文对照")
     source_audit.add_argument("--latest", action="store_true")
     source_audit.add_argument("--book-dir", help="已有私有书籍目录；与 --latest 二选一")
@@ -715,6 +740,8 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--sleep", type=float, default=0.4)
     exp.add_argument("--skip", type=int, default=0,
                      help="跳过目录中前 N 个可读章节后再试导出（只适用于 --sample）")
+    exp.add_argument("--min-words", type=int, default=0,
+                     help="只抽取目录字数不少于 N 的章节，用来跳过扉页和版权页（只适用于 --sample）")
     exp.add_argument("--output-dir")
     exp.add_argument("--force", action="store_true")
     exp.add_argument("--json", action="store_true")
@@ -897,6 +924,16 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "health-check":
+        from tools.health_check import check_health
+        try:
+            script = ensure_upstream()
+        except RuntimeError as exc:
+            data = result("UPSTREAM_ERROR", reason=str(exc))
+        else:
+            data = result(**check_health(
+                book_dir=args.book_dir, cookie_file=COOKIE, upstream_script=script,
+                ordinals=args.ordinals), upstream_sha=git_commit(UPSTREAM))
     elif args.command == "book":
         if args.db and args.latest:
             parser.error("--db 与 --latest 不可同时使用")
@@ -1052,9 +1089,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             data = result("INVALID_URL", reason=str(exc), action="复制微信读书真实阅读页面 URL")
     elif args.command == "export":
-        if args.sample < 1 or args.sleep < 0 or args.skip < 0 or (args.expected_chapters is not None and args.expected_chapters < 1):
+        if args.sample < 1 or args.sleep < 0 or args.skip < 0 or args.min_words < 0 or (args.expected_chapters is not None and args.expected_chapters < 1):
             parser.error("--sample 和 --expected-chapters 必须大于 0，--skip 和 --sleep 不得为负数")
-        if args.full and args.skip:
+        if args.full and (args.skip or args.min_words):
             parser.error("--full 不支持 --skip；请使用 --sample N --skip M 验证中段章节")
         try:
             data = export_book(args)
@@ -1127,7 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"HEALTH_OK", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

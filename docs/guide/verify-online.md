@@ -11,6 +11,29 @@ $book = ".local/library/BOOK_ID"       # 换成本书的实际目录
 $edition = "$book/final/reading"      # 阅读版输出目录
 ```
 
+## 健康检查（health-check）
+
+隔一段时间没用，或采集突然失败时，先用一本已完成的书判断提取脚本是否还能用：
+
+```powershell
+python wereadlab.py health-check --book-dir $book --live --json
+```
+
+默认从目录字数不少于 1000 的已完成章节中取首尾两章，重新获取后与本地版本比较文字。也可以用 `--ordinals 3 10` 指定 1 至 3 章。命令不改动书籍目录，报告不含正文和网址。
+
+| 状态 | 含义 | 怎么办 |
+| --- | --- | --- |
+| `HEALTH_OK` | 目录和所选章节都一致 | 可以继续采集 |
+| `LOGIN_REQUIRED` | 登录失效 | 重新运行 `login` |
+| `MANUAL_VERIFICATION_REQUIRED`、`ACCESS_RESTRICTED` | 需要人工验证，或账号无权阅读 | 本人在网页上处理 |
+| `HEALTH_NETWORK_ERROR` | 网络或服务器异常 | 稍后重试 |
+| `HEALTH_CHAPTER_UNAVAILABLE` | 网站没有返回这一章 | 先在网页上确认能否阅读 |
+| `HEALTH_INTERFACE_CHANGED` | 接口或内容编码可能已改变 | 停止采集，检查提取脚本 |
+| `HEALTH_CONTENT_CHANGED` | 接口正常，目录或正文有变化 | 查看 `results` 和 `catalog_unchanged` |
+| `HEALTH_LOCAL_EVIDENCE_INVALID` | 本地文件不能作为对照 | 检查队列状态，或换一本书 |
+
+只有 `HEALTH_OK` 返回 0。它说明脚本仍可用，不证明整本书完整。
+
 ## 采集后独立核对在线阅读器（reader-audit）
 
 建议在组装前执行。先运行 `python wereadlab.py doctor --json`，使用采集时已登录的本机环境、固定上游版本与对应书籍目录。每次明确选择 1 至 6 个队列序号，按批串行运行。浏览器会打开真实阅读页，平台可能记录阅读进度。全程只读本地章节，不写回会话或改动队列。

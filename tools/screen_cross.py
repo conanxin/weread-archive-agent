@@ -7,7 +7,7 @@ import json
 import re
 
 from tools import screen_audit as optical
-from tools.catalog_snapshot import load_provider
+from tools.extraction import load_provider
 from tools.chapter_worker import _online_chapter_map, file_sha256
 from tools.reader_audit import checked_book
 from tools.screen_book import WindowsOCR, fast_frame, ordered_rows, valid, write

@@ -19,7 +19,7 @@ import sqlite3
 import sys
 from typing import Any, Callable
 
-from tools.catalog_snapshot import load_provider
+from tools.extraction import load_provider, open_book, readable_chapters
 from tools.chapter_bodies import (MarkupConflict, check_bindings, evidence, image_evidence, merge_bodies,
                                   require_receipt, verify_checkpoint, verify_single_images, verify_written)
 from tools.checkpoint_queue import queue_report
@@ -106,21 +106,10 @@ def _validate_local_identity(conn: sqlite3.Connection, catalog_path: Path) -> tu
 
 
 def _online_chapter_map(provider, client, reader_url: str, catalog: dict) -> dict[str, dict]:
-    html = client.get_text(reader_url, referer=reader_url)
-    state = provider.read_reader_state(html)
-    book_id = str(state.book_id)
-    if book_id != str(catalog["book"]["formal_book_id"]):
+    state, _, chapters = open_book(provider, client, reader_url)
+    if str(state.book_id) != str(catalog["book"]["formal_book_id"]):
         raise ValueError("FORMAL_BOOK_ID_MISMATCH")
-    payload = client.post_json(
-        "https://weread.qq.com/web/book/chapterInfos",
-        {"bookIds": [book_id]}, referer=reader_url,
-    )
-    _, chapters = provider.normalize_chapter_infos(payload, book_id)
-    selected = [
-        row for row in chapters
-        if int(row.get("wordCount") or 0) > 0
-        and str(row.get("title") or "") != "封面"
-    ]
+    selected = readable_chapters(chapters)
     want = [
         str(row["chapter_uid"])
         for row in catalog["chapters"] if row.get("selected_for_export")
