@@ -1,6 +1,6 @@
 # WeRead Archive Agent
 
-把自己有权阅读的微信读书书籍保存为本地 EPUB、PDF、Markdown 和 TXT，用于个人学习、检索与归档。全程在本机运行，可以双击启动，也可以由 Hermes / OpenClaw 等 Agent 通过 JSON 命令调用。
+把自己有权阅读的微信读书书籍保存为本地 EPUB、PDF、Markdown 和 TXT，用于个人学习、检索与归档。全程在本机运行。最省事的用法是把阅读页地址交给 AI Agent，由它跑完整个流程；也可以自己双击启动或敲命令。
 
 - **断点续跑**：逐章采集，每章单独保存并校验 SHA-256，中断后接着跑。
 - **阅读版**：整理重复标题，恢复分级目录，保留注释、插图和版式。
@@ -9,7 +9,40 @@
 
 > **当前状态**：v0.1.0。仓库文档记录了七本结构不同的书，已完成采集、组装和机器核验。机器核验通过不等于全书逐页人工终审，工具不会自动宣称 `FULL_BOOK_CONFIRMED`。
 
-## 快速开始（Windows 11）
+## 让 AI Agent 帮你采书（推荐）
+
+适用于能在你电脑上运行命令的 Agent，例如 Claude Code、Codex、Cursor、Hermes、OpenClaw。只能聊天、不能运行命令的 AI 用不了。
+
+**第一次使用**，把这段话发给 Agent：
+
+```text
+请安装 https://github.com/conanxin/weread-archive-agent ，阅读仓库里的 AGENTS.md，
+检查运行环境，然后告诉我怎样登录微信读书。
+```
+
+登录要由你完成：在自己的终端运行 `python wereadlab.py login`，扫码后回到终端按回车。登录信息保存在本机，失效后再登录一次即可。
+
+**以后每采一本书**，在[微信读书网页版](https://weread.qq.com/)点击「阅读」，复制地址，然后只需要说一句：
+
+```text
+按 AGENTS.md 采这本书：https://weread.qq.com/web/reader/...
+```
+
+Agent 会先采一章确认有正文，再采完全书、生成阅读版并核对，最后告诉你文件位置和需要留意的问题。
+
+| 想做什么 | 对 Agent 说 |
+| --- | --- |
+| 中断后接着采 | 继续采《书名》，从上次停下的地方开始 |
+| 查看进度 | 《书名》采到第几章了？只查看，不要采集 |
+| 增加 PDF | 给《书名》的阅读版加上 PDF，不要重新采集 |
+| 检查成品 | 检查《书名》有没有缺图或正文过短的章节 |
+| 采集突然失败 | 运行 health-check，告诉我是登录、网络还是接口的问题 |
+
+需要登录、人工验证，或没有阅读权限时，Agent 会停下来告诉你，不会绕过。
+
+**给 Agent 开发者**：所有命令加 `--json` 后返回稳定的 `status`，退出码 0 表示该步通过，2 表示失败或需要复核。完整步骤、每一步的通过条件和停止条件见 [AGENTS.md](AGENTS.md)。
+
+## 自己动手：快速开始（Windows 11）
 
 需要 Python 3.10+ 和 Git；导出 PDF 另需 [Calibre](https://calibre-ebook.com/)。
 
@@ -27,7 +60,7 @@ python wereadlab.py inspect --latest --json
 
 这会先导出两章样本。想跳过扉页和版权页，加 `--min-words 1000`，只取目录字数够多的章节（`start.cmd` 默认如此）。详见[安装、登录与试导出](docs/guide/quickstart.md)。
 
-## 导出整本书
+## 自己动手：导出整本书
 
 ```powershell
 # 1. 冻结目录
@@ -74,10 +107,6 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 | 在线核验（须加 `--live`） | `health-check` · `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
 
 用 `python wereadlab.py <命令> --help` 查看参数。加 `--json` 输出稳定的 `status` 字段；退出码 0 表示该步通过，2 表示失败或需要复核。
-
-## 给 Agent 使用
-
-调用约定见 [AGENTS.md](AGENTS.md)。遇到 `LOGIN_REQUIRED`、`MANUAL_VERIFICATION_REQUIRED`、`WEB_UNAVAILABLE` 或 `ACCESS_RESTRICTED` 时应停下并通知本人，不自动扫码、不绕过验证。
 
 ## 工作原理与边界
 
