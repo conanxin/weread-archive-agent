@@ -230,6 +230,7 @@ def _resume_or_capture(
     directory: Path, row: dict, chapter: dict, provider,
     client, book_id: str, sleep: float, inspector: Callable,
     repairer: Callable, cookie_file: Path, max_images: int,
+    accept_missing: bool = False,
 ) -> tuple[Path, dict, bool, str]:
     ordinal = int(row["ordinal"])
     provider_words = int(row["provider_words"])
@@ -311,6 +312,7 @@ def _resume_or_capture(
             repairer(
                 raw, image_partial, cookie_file=cookie_file,
                 max_images=max_images,
+                **({"accept_missing": True} if accept_missing else {}),
             )
             if not image_partial.is_file():
                 raise ValueError("IMAGE_ASSETS_INCOMPLETE")
@@ -366,6 +368,7 @@ def run_chapter_worker(
     sleep: float = 0.4,
     max_images: int = 500,
     provider=None,
+    accept_missing_images: bool = False,
 ) -> dict:
     if not (1 <= limit <= MAX_RUN_CHAPTERS):
         raise ValueError("INVALID_CHAPTER_LIMIT")
@@ -462,6 +465,8 @@ def run_chapter_worker(
                         client=client, book_id=book_id, sleep=sleep,
                         inspector=inspector, repairer=repairer,
                         cookie_file=cookie_file, max_images=max_images,
+                        # A picture is only given up after a normal attempt failed.
+                        accept_missing=accept_missing_images and state == "FAILED",
                     )
                     rel_path = path.relative_to(db_path.parent).as_posix()
                     digest = file_sha256(path)

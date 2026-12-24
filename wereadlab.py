@@ -700,6 +700,8 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--until-done", action="store_true",
                       help="要求指定 --db，每批 1-4 章，遇异常停止，末批自动离线复核")
     qrun.add_argument("--retry-failed", action="store_true", help="允许重试 FAILED/INTERRUPTED 章节")
+    qrun.add_argument("--accept-missing-images", action="store_true",
+                      help="须配合 --retry-failed；网站和章节包都没有的图片改放“图片缺失”占位图，并写入报告")
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
     qrun.add_argument("--json", action="store_true")
@@ -1040,6 +1042,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if args.db and args.latest:
                     parser.error("--db 与 --latest 不可同时使用")
+                if args.accept_missing_images and not args.retry_failed:
+                    parser.error("--accept-missing-images 须与 --retry-failed 一起使用")
                 if not 1 <= args.limit <= 10 or args.sleep < 0 or args.max_images < 1:
                     parser.error("--limit 必须在 1-10，--sleep >= 0，--max-images > 0")
                 db = Path(args.db).expanduser() if args.db else None
@@ -1069,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
                                 repairer=repair_epub_images, limit=args.limit,
                                 retry_failed=args.retry_failed, sleep=args.sleep,
                                 max_images=args.max_images,
+                                accept_missing_images=args.accept_missing_images,
                             )
 
                         data = result(**run_batches(db, batch, until_done=args.until_done,

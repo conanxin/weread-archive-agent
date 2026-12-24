@@ -23,6 +23,7 @@ from zipfile import ZipFile
 
 from tools.book_assembly import _find_package
 from tools.image_refs import is_image, reference, image_dimensions
+from tools.repair_epub_images import missing_images
 
 
 class BodyScanner(HTMLParser):
@@ -145,6 +146,7 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
             or len(selected) != contents["totals"]["selected_for_export"]):
         raise ValueError("CHAPTER_CATALOG_QUEUE_COVERAGE_MISMATCH")
     warnings = []
+    placeholders = []
     checked = 0
     incomplete = 0
     for pos, (ordinal, state, artifact, expected_sha, uid, order, title) in enumerate(rows):
@@ -165,6 +167,8 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
             provider_words=int(selected[pos].get("word_count") or 0)
         )
         checked += 1
+        if count := missing_images(source):
+            placeholders.append({"ordinal": ordinal, "images": count})
         if report["risk_codes"]:
             warnings.append(report)
     counter = Counter(code for entry in warnings for code in entry["risk_codes"])
@@ -178,6 +182,7 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
         "risk_chapters_count": len(warnings),
         "risk_codes": dict(sorted(counter.items())),
         "risk_examples": warnings[:30],
+        "missing_source_images": placeholders,
         "diagnostic_note": ("Provider wordCount is an estimate; a low ratio or an unreferenced "
                             "large image is a review trigger, not proof of missing publisher content."),
         "source_reader_visual_fidelity": "UNVERIFIED",

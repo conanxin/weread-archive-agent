@@ -65,6 +65,18 @@ python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 4 --until-don
 python -m tools.preassembly_risk_audit --book-dir "$book" --output ".local/preassembly-risks.json"
 ```
 
+## 网站本身缺图的章节
+
+章节停在 `IMAGE_ASSETS_INCOMPLETE`，表示有图片在图片服务器和章节包里都找不到。先在网页版打开这一章确认。如果网页上也不显示，再运行：
+
+```powershell
+python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 4 --until-done --retry-failed --accept-missing-images --json
+```
+
+- 只处理已经失败过一次、并且图片地址返回 404 或 410 的情况。网络错误、无权限等仍按失败处理。
+- 缺图处改放一张写明“图片缺失”的占位图，正文、其他图片和顺序不变。
+- `missing_source_images` 列出缺图的章节序号和张数，采集完成报告和 `book.report.json` 中都有。有占位图的书不能视为图片完整。
+
 ## 正文过短的章节：TXT 备用通道
 
 - 当目录预计有明显正文（500 字及以上），但 EPUB 中得到的正文少于预计的 10%，保持 `CONTENT_SUSPICIOUS` 判断，不接受残缺图像版内容。
