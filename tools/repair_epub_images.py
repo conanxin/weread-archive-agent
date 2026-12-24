@@ -26,8 +26,10 @@ MAX_IMAGE_BYTES = 12 * 1024 * 1024
 IMAGE_SOURCE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 IMAGE_ALT = re.compile(r"(?<![\w:-])alt\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 IMAGE_SIZE = re.compile(r"""data-w\s*=\s*(['"])(\d+)px\1.*?data-ratio\s*=\s*(['"])([\d.]+)\3""", re.I | re.S)
-# Image names end in a five-digit checksum that changes when a book is republished.
-IMAGE_NAME = re.compile(r"(.{12,})[0-9a-f]{5}\.(?:jpe?g|png|gif|webp)", re.I)
+# CB_<book>_<six-character variant><picture><five-digit checksum>. The text links
+# to one variant on the image host, the chapter package carries another. In 1263
+# pairs from 44 books both files were byte-identical.
+IMAGE_NAME = re.compile(r"(CB_[A-Za-z0-9]+_)[A-Za-z0-9]{6}(.{8,})[0-9a-f]{5}\.(?:jpe?g|png|gif|webp)", re.I)
 PACKAGE_NS = "http://www.idpf.org/2007/opf"
 IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0 Safari/537.36"
 
@@ -118,8 +120,8 @@ def _local_image_path(document: str, url: str) -> str | None:
 def _packaged_image(book: zipfile.ZipFile, url: str, tag: str) -> bytes | None:
     """Find a dead link's image among the files delivered with the chapter.
 
-    Require the same name apart from its checksum, the size stated in the text
-    and a single matching picture. Anything else stays reported as missing.
+    Require the same book and picture name, the size stated in the text and a
+    single matching picture. Anything else stays reported as missing.
     """
     wanted = IMAGE_NAME.fullmatch(posixpath.basename(urllib.parse.urlsplit(url).path))
     size = IMAGE_SIZE.search(tag)
@@ -129,7 +131,7 @@ def _packaged_image(book: zipfile.ZipFile, url: str, tag: str) -> bytes | None:
     found = set()
     for name in book.namelist():
         other = IMAGE_NAME.fullmatch(posixpath.basename(name))
-        if other and other[1] == wanted[1]:
+        if other and other.groups() == wanted.groups():
             data = book.read(name)
             actual = image_dimensions(data)
             # The stated ratio is rounded to three decimals.

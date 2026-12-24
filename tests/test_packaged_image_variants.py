@@ -11,7 +11,8 @@ import wereadlab as app
 from tools.repair_epub_images import repair_epub_images
 
 HOST = "https://res.weread.qq.com/wrepub/"
-STEM = "CB_syntheticPicture0Pl"
+LINKED = "CB_1234567_AAAAAAsyntheticPicture0Pl"
+PACKED = "CB_1234567_BBBBBBsyntheticPicture0Pl"
 
 
 def png(width, height, shade=0):
@@ -22,13 +23,13 @@ def png(width, height, shade=0):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-class StaleImageNames(unittest.TestCase):
+class PackagedImageVariants(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
-    def repair(self, assets, *, name=STEM + "e4d27.jpg", width=300, ratio="0.673", code=404):
+    def repair(self, assets, *, name=LINKED + "e4d27.jpg", width=300, ratio="0.673", code=404):
         source, output = self.root / "in.epub", self.root / "out.epub"
         items = "".join(f'<item id="a{i}" href="images/{n}" media-type="image/png"/>'
                         for i, n in enumerate(assets))
@@ -53,9 +54,9 @@ class StaleImageNames(unittest.TestCase):
         report = repair_epub_images(source, output, downloader=missing)
         return report, app.inspect_epub(output), output
 
-    def test_checksum_change_uses_the_delivered_picture(self):
+    def test_dead_link_uses_the_delivered_variant(self):
         good = png(300, 202)
-        report, checked, output = self.repair({STEM + "c5a6a.png": good, "CB_otherPicture000Plc5a6a.png": png(300, 202, 9)})
+        report, checked, output = self.repair({PACKED + "c5a6a.png": good, "CB_1234567_BBBBBBotherPicture000Plc5a6a.png": png(300, 202, 9)})
         self.assertEqual((report["packaged_images_used"], report["downloaded_unique_images"],
                           report["download_failure_count"]), (1, 0, 0))
         self.assertEqual(checked["status"], "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED")
@@ -67,12 +68,13 @@ class StaleImageNames(unittest.TestCase):
     def test_uncertain_matches_stay_missing(self):
         good = png(300, 202)
         cases = {
-            "size": dict(assets={STEM + "c5a6a.png": png(300, 180)}),
-            "width": dict(assets={STEM + "c5a6a.png": png(200, 135)}),
-            "name": dict(assets={"CB_differentPicturePlc5a6a.png": good}),
-            "ambiguous": dict(assets={STEM + "c5a6a.png": good, STEM + "aaaaa.png": png(300, 202, 5)}),
-            "server error": dict(assets={STEM + "c5a6a.png": good}, code=503),
-            "short name": dict(assets={"a1c5a6a.png": good}, name="a1e4d27.jpg"),
+            "size": dict(assets={PACKED + "c5a6a.png": png(300, 180)}),
+            "width": dict(assets={PACKED + "c5a6a.png": png(200, 135)}),
+            "name": dict(assets={"CB_1234567_BBBBBBotherPicture000Plc5a6a.png": good}),
+            "other book": dict(assets={PACKED.replace("1234567", "7654321") + "c5a6a.png": good}),
+            "ambiguous": dict(assets={PACKED + "c5a6a.png": good, PACKED + "aaaaa.png": png(300, 202, 5)}),
+            "server error": dict(assets={PACKED + "c5a6a.png": good}, code=503),
+            "unknown name form": dict(assets={"picturec5a6a.png": good}, name="picturee4d27.jpg"),
         }
         for label, options in cases.items():
             with self.subTest(label):
