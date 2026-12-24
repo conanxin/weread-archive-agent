@@ -17,8 +17,8 @@ echo Open an actual book in https://weread.qq.com/ and click Read.
 echo Copy its full browser address (not the example text from README).
 set /p "URL=Paste real WeRead /web/reader/ URL: "
 if "%URL%"=="" exit /b 1
-set /p "FULL=Export full book? Y/N [N]: "
-if /i "%FULL%"=="Y" (set "SCOPE=--full") else (set "SCOPE=--sample 2")
-%PYTHON% wereadlab.py export "%URL%" %SCOPE% --format epub --format pdf --format md --json
+echo Exporting a 2-chapter sample...
+%PYTHON% wereadlab.py export "%URL%" --sample 2 --format epub --format pdf --format md --json
 echo.
+echo To export the whole book, use the resumable chapter queue described in README.md.
 pause
