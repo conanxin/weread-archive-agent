@@ -7,7 +7,7 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
-from tools.catalog_snapshot import load_provider
+from tools.extraction import load_provider
 from tools.chapter_worker import _online_chapter_map
 from tools.reader_audit import checked_book, title_gap
 from tools.source_parity_audit import _chapter_xhtml, normalized_body

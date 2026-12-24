@@ -24,7 +24,7 @@ import sys
 import unicodedata
 import zipfile
 
-from tools.catalog_snapshot import load_provider
+from tools.extraction import load_provider, open_book, readable_chapters
 from tools.chapter_bodies import BodyScan, metrics
 from tools.chapter_worker import file_sha256
 from tools.checkpoint_queue import inspect_queue
@@ -207,19 +207,11 @@ def audit_live(
     if not client.renew():
         raise RuntimeError("LOGIN_REQUIRED")
     reader_url = "https://weread.qq.com/web/reader/" + str(catalog["book"]["reader_id"])
-    state = provider.read_reader_state(client.get_text(reader_url, referer=reader_url))
+    state, _, remote_chapters = open_book(provider, client, reader_url)
     book_id = str(state.book_id)
     if book_id != str(catalog["book"]["formal_book_id"]):
         raise RuntimeError("FORMAL_BOOK_ID_CHANGED")
-    raw_chapters = client.post_json(
-        "https://weread.qq.com/web/book/chapterInfos",
-        {"bookIds": [book_id]}, referer=reader_url
-    )
-    _, remote_chapters = provider.normalize_chapter_infos(raw_chapters, book_id)
-    online_selected = [
-        r for r in remote_chapters
-        if int(r.get("wordCount") or 0) > 0 and r.get("title") != "封面"
-    ]
+    online_selected = readable_chapters(remote_chapters)
     if [str(x["chapterUid"]) for x in online_selected] != [
         str(x["chapter_uid"]) for x in selected
     ]:

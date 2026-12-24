@@ -115,7 +115,10 @@ Status date: 2026-12-24. Scope: personal-scale local automation; optional NAS an
 ## 上游停止公开代码｜2026-12-24
 
 - [x] 上游主分支已删除全部代码；改为安装固定提交，`--update` 在脚本缺失时拒绝更新。
-- [ ] 评估备用提取方案，避免依赖单一上游（Issue #3）。
+- [x] 评估备用提取方案，见 `docs/EXTRACTION_FALLBACK_EVALUATION.md`（Issue #3）。
+- [x] 提取入口集中到 `tools/extraction.py`；新增 `health-check`。
+- [x] 修复 `export` 丢失分段章节正文却报告成功的问题；`start.cmd` 自动选取有正文的章节。
+- [ ] 健康检查报告接口改变，或本人决定提前准备时，再做网页 Canvas 两章原型。
 
 ## Decision gates
 

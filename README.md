@@ -25,7 +25,7 @@ python wereadlab.py export $readerUrl --sample 2 --format epub --format md --jso
 python wereadlab.py inspect --latest --json
 ```
 
-这会先导出两章样本。如果只拿到扉页和版权页，加 `--skip 4` 换到后面的章节。详见[安装、登录与试导出](docs/guide/quickstart.md)。
+这会先导出两章样本。想跳过扉页和版权页，加 `--min-words 1000`，只取目录字数够多的章节（`start.cmd` 默认如此）。详见[安装、登录与试导出](docs/guide/quickstart.md)。
 
 ## 导出整本书
 
@@ -71,7 +71,7 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 | 采集 | `export` · `catalog` · `queue init/status/run` · `repair` · `inspect` |
 | 成书 | `book assemble` |
 | 离线核验 | `format-audit` · `audit-coverage` · `pdf-images` · `pdf-layout` · `pdf-compare` |
-| 在线核验（须加 `--live`） | `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
+| 在线核验（须加 `--live`） | `health-check` · `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
 
 用 `python wereadlab.py <命令> --help` 查看参数。加 `--json` 输出稳定的 `status` 字段；退出码 0 表示该步通过，2 表示失败或需要复核。
 
@@ -85,6 +85,7 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 - 该上游已于 2026 年 12 月删除主分支上的全部代码，目前只能从历史提交取得。请备份好 `.local/upstream/`。
 - 本仓库负责任务编排、格式转换、校验和 Agent 接口，采用 [MIT 许可](LICENSE)。
 - 网页版无法阅读的书不保证能提取。请只处理自己有权限访问的内容，不要把书籍文件、Cookie 或登录日志提交到公开仓库。
+- 隔一段时间没用，或采集突然失败时，先运行 `health-check`，它会判断是登录失效、网络问题还是接口已变。
 
 ## 开发
 

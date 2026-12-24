@@ -7,28 +7,14 @@ Private per-book catalog is stored under .local/library, never in the GitHub rep
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
-import sys
 from typing import Any
 
-CHAPTER_INFOS_ENDPOINT = "https://weread.qq.com/web/book/chapterInfos"
+from tools.extraction import load_provider, open_book
+
 CATALOG_SCHEMA = 1
-
-
-def load_provider(upstream_script: Path):
-    if not upstream_script.is_file():
-        raise RuntimeError("UPSTREAM_SCRIPT_NOT_FOUND")
-    module_name = "_weread_epub_provider_catalog"
-    spec = importlib.util.spec_from_file_location(module_name, upstream_script)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("UPSTREAM_IMPORT_UNAVAILABLE")
-    provider = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = provider
-    spec.loader.exec_module(provider)
-    return provider
 
 
 def _word_count(chapter: dict[str, Any]) -> int:
@@ -111,15 +97,8 @@ def fetch_catalog(
     )
     if not client.renew():
         raise RuntimeError("LOGIN_REQUIRED")
-    reader_html = client.get_text(reader_url, referer=reader_url)
-    reader_state = provider.read_reader_state(reader_html)
+    reader_state, book_record, chapters = open_book(provider, client, reader_url)
     book_id = reader_state.book_id
-    payload = client.post_json(
-        CHAPTER_INFOS_ENDPOINT,
-        {"bookIds": [book_id]},
-        referer=reader_url,
-    )
-    book_record, chapters = provider.normalize_chapter_infos(payload, book_id)
     meta = book_record.get("book") or {}
     if not isinstance(meta, dict):
         meta = {}

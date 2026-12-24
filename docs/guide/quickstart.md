@@ -24,6 +24,8 @@ python wereadlab.py export $readerUrl --sample 2 --format epub --format md --jso
 python wereadlab.py inspect --latest --json
 # 如果前两章只有扉页、版权页，可额外抽查目录第 5、6 个可读章节（先跳过 4 章）：
 # python wereadlab.py export $readerUrl --sample 2 --skip 4 --format epub --format md --json
+# 或者只取目录字数不少于 1000 的章节，start.cmd 默认使用这种方式：
+# python wereadlab.py export $readerUrl --sample 2 --min-words 1000 --format epub --format md --json
 python wereadlab.py status --json
 ```
 
@@ -41,7 +43,10 @@ python wereadlab.py status --json
 - `python wereadlab.py upstream --update` 会先检查上游最新版。如果提取脚本已不存在，就返回 `UPSTREAM_ERROR`，本地版本保持不变。
 - 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。整书任务建议走可断点续跑的章节队列。
 - `inspect --latest --json` 在本地逐章列出标题、文字字符数和图片引用数，**不再联网抓书**。看到 `STRUCTURE_PASS_COMPLETENESS_UNVERIFIED` 只表示结构正常，不证明全文齐全或文字完全正确。
-- 默认若 EPUB 已存在会直接复用，避免重复请求。需要重试传 `--force`。
+- 默认若 EPUB 已存在会直接复用，避免重复请求。需要重试传 `--force`。复用前会核对报告中的 `epub_sha256` 和 `chapters_fetched`。
+- 有些章节由多段正文组成。`export` 会合并全部分段，写出后再逐章核对文字和图片顺序。`chapters_fetched` 列出每章的目录字数、实际字数和分段数。
+- 2026-12-24 以前的 `export` 只保留每章第一段，可能丢失正文却报告成功。旧的试导出会自动重取；旧的整本导出返回 `EXPORT_RECEIPT_MISSING`，原文件保留。章节队列在 2026-12-17 已修正同一问题。
+- 某章目录字数不少于 500、实际文字不到一成时，返回 `CONTENT_SUSPICIOUS`，不生成成品。请改用章节队列，它会尝试 TXT 备用通道。
 - 可用 `--expected-chapters N` 指定经过人工核对的**应有章节数**；结构检查不满足时不进行下一步转换。
 - 用 `--output-dir D:\Books\SomeBook` 指定输出目录；否则使用 `.local/library/<reader-id>/`。
 - 支持 `--format epub|pdf|md|txt`（可以重复使用）。缺少 Calibre 时仍保留 EPUB 和 Markdown，状态为 `FORMAT_PARTIAL`。

@@ -123,17 +123,17 @@ class ValidationTests(unittest.TestCase):
             home = Path(tmp)
             cookie = home / 'cookies.txt'
             cookie.write_text('dummy, not real credentials', encoding='utf-8')
-            commands = []
-            def fake_run(argv, **kwargs):
-                commands.append(argv)
-                output = Path(argv[argv.index('--output') + 1])
-                make_book(output)
-                return app.subprocess.CompletedProcess(argv, 0, 'ok', '')
+            calls = []
+            def fake_fetch(**kwargs):
+                calls.append(kwargs)
+                make_book(kwargs['output'])
+                return {'chapters': [{'index': 1}], 'suspicious_chapters': []}
             with mock.patch.object(app, 'COOKIE', cookie), \
                  mock.patch.object(app, 'LIBRARY', home / 'library'), \
                  mock.patch.object(app, 'ensure_upstream', return_value=home / 'fetch.py'), \
                  mock.patch.object(app, 'git_commit', return_value='test-sha'), \
-                 mock.patch.object(app, 'run', side_effect=fake_run):
+                 mock.patch.object(app, 'load_provider'), \
+                 mock.patch.object(app, 'fetch_export_epub', side_effect=fake_fetch):
                 args = app.argparse.Namespace(url='https://weread.qq.com/web/reader/fixture',
                     output_dir=None, sample=1, full=False, skip=4,
                     format=['epub'], force=False, sleep=0.4, expected_chapters=None)
@@ -141,8 +141,7 @@ class ValidationTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'FILES_READY_COMPLETENESS_UNVERIFIED')
                 self.assertEqual(result['skipped_chapters'], 4)
                 self.assertTrue((home/'library'/'fixture'/'sample-1-skip-4.epub').is_file())
-                self.assertIn('--skip', commands[0])
-                self.assertEqual(commands[0][commands[0].index('--skip') + 1], '4')
+                self.assertEqual((calls[0]['skip'], calls[0]['limit']), (4, 1))
 
     def test_missing_image_and_count_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -251,15 +250,15 @@ class ValidationTests(unittest.TestCase):
             folder = Path(tmp)
             cookie = folder / 'cookie'
             cookie.write_text('dummy, no network test', encoding='utf-8')
-            def mock_run(argv, **kwargs):
-                staged = Path(argv[argv.index('--output') + 1])
-                make_book(staged)
-                return app.subprocess.CompletedProcess(argv, 0, '{"ok":true,"chapters":1}', '')
+            def fake_fetch(**kwargs):
+                make_book(kwargs['output'])
+                return {'chapters': [{'index': 1}], 'suspicious_chapters': []}
             with mock.patch.object(app, 'COOKIE', cookie), \
                  mock.patch.object(app, 'LIBRARY', folder / 'library'), \
                  mock.patch.object(app, 'ensure_upstream', return_value=folder / 'fetch.py'), \
                  mock.patch.object(app, 'git_commit', return_value='fixture-sha'), \
-                 mock.patch.object(app, 'run', side_effect=mock_run):
+                 mock.patch.object(app, 'load_provider'), \
+                 mock.patch.object(app, 'fetch_export_epub', side_effect=fake_fetch) as fetch:
                 args = app.argparse.Namespace(url='https://weread.qq.com/web/reader/example',
                                               output_dir=None, sample=1, full=False,
                                               format=['epub','md','txt'], force=False, sleep=0.4,
@@ -269,6 +268,7 @@ class ValidationTests(unittest.TestCase):
                 self.assertIn('md', first['artifacts'])
                 second = app.export_book(args)
                 self.assertEqual(second['status'], first['status'])
+                self.assertEqual(fetch.call_count, 1)
                 self.assertEqual(first['upstream_sha'], 'fixture-sha')
 
 
