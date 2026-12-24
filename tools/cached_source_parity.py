@@ -241,7 +241,9 @@ def verify_cached_source(
                 source_hashes.extend(hashes)
                 if missing:
                     flag("SOURCE_IMAGE_MANIFEST_MISSING", ordinal)
-        if Counter(source_hashes) != Counter(compiled_hashes):
+        # Assembly may leave out spare copies, but never the last copy of a picture.
+        if (set(source_hashes) != set(compiled_hashes)
+                or Counter(compiled_hashes) - Counter(source_hashes)):
             flag("IMAGE_MANIFEST_HASH_MULTISET_MISMATCH")
 
     counts = Counter(x["kind"] for x in issues)
