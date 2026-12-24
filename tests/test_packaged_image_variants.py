@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import io
 from pathlib import Path
 import struct
@@ -8,6 +9,7 @@ import zipfile
 import zlib
 
 import wereadlab as app
+from tools.extraction import distinct_assets
 from tools.repair_epub_images import repair_epub_images
 
 HOST = "https://res.weread.qq.com/wrepub/"
@@ -29,7 +31,7 @@ class PackagedImageVariants(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
-    def repair(self, assets, *, name=LINKED + "e4d27.jpg", width=300, ratio="0.673", code=404):
+    def repair(self, assets, *, name=LINKED + "e4d27.jpg", width=300, ratio="0.673", code=404, extra=""):
         source, output = self.root / "in.epub", self.root / "out.epub"
         items = "".join(f'<item id="a{i}" href="images/{n}" media-type="image/png"/>'
                         for i, n in enumerate(assets))
@@ -44,7 +46,7 @@ class PackagedImageVariants(unittest.TestCase):
                        f'{items}</manifest><spine><itemref idref="c"/></spine></package>')
             z.writestr("OEBPS/text/c.xhtml",
                        '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>正文</p>'
-                       f'<img alt="" src="{HOST}{name}" data-w="{width}px" data-ratio="{ratio}"/>'
+                       f'<img alt="" src="{HOST}{name}" data-w="{width}px" data-ratio="{ratio}"/>{extra}'
                        '</body></html>')
             for key, data in assets.items():
                 z.writestr("OEBPS/images/" + key, data)
@@ -64,6 +66,31 @@ class PackagedImageVariants(unittest.TestCase):
             name = next(n for n in z.namelist() if "/wr_" in n)
             self.assertEqual(z.read(name), good)
             self.assertIn(name.rsplit("/", 1)[1], z.read("OEBPS/text/c.xhtml").decode())
+
+    def test_picture_delivered_without_a_name_is_paired_by_size(self):
+        good = png(300, 202)
+        named = {PACKED.replace("synthetic", "different") + "c5a6a.png": png(300, 202, 7)}
+        for name in (".jpg", "unnamed_002.jpg"):
+            report, _, output = self.repair({**named, name: good, ".png": png(90, 90)})
+            self.assertEqual((report["packaged_images_used"], report["download_failure_count"]), (1, 0))
+            with zipfile.ZipFile(output) as z:
+                self.assertEqual(z.read(next(n for n in z.namelist() if "/wr_" in n)), good)
+        rival = (f'<img src="{HOST}{LINKED}Rival0Plaaaaa.jpg" data-w="300px" data-ratio="0.673"/>')
+        for options in (dict(assets={".jpg": good, "unnamed_002.jpg": png(300, 202, 5)}),
+                        dict(assets={".jpg": good}, extra=rival),
+                        dict(assets={".jpg": png(300, 180)})):
+            self.assertEqual(self.repair(**options)[0]["packaged_images_used"], 0)
+
+    def test_unnamed_pictures_do_not_overwrite_each_other(self):
+        @dataclass
+        class Asset:
+            href: str
+            data: bytes
+        kept = distinct_assets([Asset("images/.jpg", b"1"), Asset("images/a.png", b"2"),
+                                Asset("images/.jpg", b"3"), Asset("images/a.png", b"2")])
+        self.assertEqual([(a.href, a.data) for a in kept],
+                         [("images/unnamed_001.jpg", b"1"), ("images/a.png", b"2"),
+                          ("images/unnamed_003.jpg", b"3"), ("images/a.png", b"2")])
 
     def test_uncertain_matches_stay_missing(self):
         good = png(300, 202)

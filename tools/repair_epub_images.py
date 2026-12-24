@@ -117,27 +117,52 @@ def _local_image_path(document: str, url: str) -> str | None:
     ))
 
 
-def _packaged_image(book: zipfile.ZipFile, url: str, tag: str) -> bytes | None:
+def _image_name(url: str):
+    match = IMAGE_NAME.fullmatch(posixpath.basename(urllib.parse.urlsplit(url).path))
+    return match and match.groups()
+
+
+def _stated_size(tag: str):
+    size = IMAGE_SIZE.search(tag)
+    return (int(size[2]), float(size[4])) if size else None
+
+
+def _packaged_image(book: zipfile.ZipFile, url: str, tag: str, body: str) -> bytes | None:
     """Find a dead link's image among the files delivered with the chapter.
 
     Require the same book and picture name, the size stated in the text and a
-    single matching picture. Anything else stays reported as missing.
+    single matching picture. Very long names arrive without any name. Those are
+    paired by size, if no other unnamed reference or picture shares that size.
+    Anything else stays reported as missing.
     """
-    wanted = IMAGE_NAME.fullmatch(posixpath.basename(urllib.parse.urlsplit(url).path))
-    size = IMAGE_SIZE.search(tag)
+    wanted, size = _image_name(url), _stated_size(tag)
     if not wanted or not size:
         return None
-    width, ratio = int(size[2]), float(size[4])
-    found = set()
-    for name in book.namelist():
-        other = IMAGE_NAME.fullmatch(posixpath.basename(name))
-        if other and other.groups() == wanted.groups():
-            data = book.read(name)
-            actual = image_dimensions(data)
-            # The stated ratio is rounded to three decimals.
-            if actual and actual[0] == width and abs(actual[1] - width * ratio) <= 1 + width * 0.0005:
-                found.add(data)
-    return found.pop() if len(found) == 1 else None
+
+    def fits(data: bytes) -> bool:
+        actual = image_dimensions(data)
+        # The stated ratio is rounded to three decimals.
+        return bool(actual and actual[0] == size[0]
+                    and abs(actual[1] - size[0] * size[1]) <= 1 + size[0] * 0.0005)
+
+    named, unnamed = {}, []
+    for path in book.namelist():
+        name = posixpath.basename(path)
+        if name.startswith((".", "unnamed_")):
+            unnamed.append(path)
+        elif _image_name(name):
+            named.setdefault(_image_name(name), []).append(path)
+    if wanted in named:
+        found = {data for path in named[wanted] if fits(data := book.read(path))}
+        return found.pop() if len(found) == 1 else None
+    rivals = set()
+    for match in IMAGE_TAG.finditer(body):
+        source = IMAGE_SOURCE.search(match[0])
+        other = html.unescape(source[2].strip()) if source else ""
+        if _image_name(other) not in named and _stated_size(match[0]) == size:
+            rivals.add(other)
+    found = {data for path in unnamed if fits(data := book.read(path))}
+    return found.pop() if len(found) == 1 and rivals == {url} else None
 
 
 def _error_reason(exc: Exception) -> str:
@@ -192,7 +217,7 @@ def repair_epub_images(
                 n for n in src.namelist()
                 if n.lower().endswith((".xhtml", ".html", ".htm"))
             ]
-            def transform_tag(tag: str, document: str) -> str:
+            def transform_tag(tag: str, document: str, body: str) -> str:
                 nonlocal note_markers, remote_occurrences
                 source_attr = IMAGE_SOURCE.search(tag)
                 if not source_attr:
@@ -223,7 +248,7 @@ def repair_epub_images(
                             try:
                                 data, ext, mime = download(raw_src)
                             except urllib.error.HTTPError as exc:
-                                data = _packaged_image(src, raw_src, tag) if exc.code in (404, 410) else None
+                                data = _packaged_image(src, raw_src, tag, body) if exc.code in (404, 410) else None
                                 if data is None:
                                     raise
                                 packaged.add(raw_src)
@@ -251,7 +276,7 @@ def repair_epub_images(
 
             for document in documents:
                 body = src.read(document).decode("utf-8-sig", errors="replace")
-                rewritten = IMAGE_TAG.sub(lambda m: transform_tag(m.group(0), document), body)
+                rewritten = IMAGE_TAG.sub(lambda m: transform_tag(m.group(0), document, body), body)
                 if rewritten != body:
                     modified[document] = rewritten.encode("utf-8")
 
