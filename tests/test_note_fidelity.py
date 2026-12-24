@@ -79,6 +79,31 @@ class NoteFidelityTests(unittest.TestCase):
         self.assertEqual(result["pdf_text_search_status"],"NOT_REQUESTED")
         self.assertFalse(result["full_book_confirmed"])
 
+    def test_pdf_notes_split_by_leading_page_numbers_are_rejoined(self):
+        import fitz
+        book, compiled = self.case()
+
+        def check(pages):
+            pdf = book / "notes.pdf"
+            with fitz.open() as doc:
+                for number, lines in enumerate(pages, 1):
+                    page = doc.new_page(width=612, height=792)
+                    # Drawn at the page bottom, but first in the content stream.
+                    page.insert_text((303, 760), str(number))
+                    for i, line in enumerate(lines):
+                        page.insert_text((77, 80 + 30 * i), line, fontname="china-s")
+                doc.save(pdf)
+            return check_notes(book, compiled, inspector=app.inspect_epub, pdf=pdf)
+
+        whole = check([["1926年 24", "〔注：引用"], ["注释1〕", "〔注：引用注"], ["释2〕"]])
+        self.assertEqual(whole["status"], PASS)
+        self.assertEqual(whole["pdf_footer_pages"], [1, 2, 3])
+        self.assertEqual(whole["pdf_note_occurrences_matched"], 2)
+
+        missing = check([["〔注：引用"], ["注释1〕"], ["正文"]])
+        self.assertEqual(missing["status"], INCOMPLETE)
+        self.assertEqual(missing["pdf_note_occurrences_missing"], 1)
+
     def test_bare_note_alt_preserves_explicit_fallback(self):
         book,compiled=self.case(bare=True)
         result=check_notes(book,compiled,inspector=app.inspect_epub)
