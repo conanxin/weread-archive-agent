@@ -292,6 +292,13 @@ def check_conversion(epub, pdf):
                         cleaned.replace(temp)
                     report = dict(checked, status="PDF_IMAGES_RESTORED", layout=layout)
         if report["status"] == "PDF_IMAGES_RESTORED":
-            temp.replace(pdf)
+            # A file moved out of a private temporary folder keeps that folder's
+            # Windows permissions, so write a new one next to the target instead.
+            staged = pdf.with_name(pdf.name + ".partial")
+            try:
+                shutil.copyfile(temp, staged)
+                staged.replace(pdf)
+            finally:
+                staged.unlink(missing_ok=True)
             report["output"] = str(pdf)
         return report
