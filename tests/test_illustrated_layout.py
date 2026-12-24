@@ -1,7 +1,9 @@
 """Synthetic tests only. No book files or device paths required."""
 import hashlib
 import io
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -131,6 +133,21 @@ class Layout(unittest.TestCase):
         report = check_conversion(self.make_epub(120), self.src)
         self.assertEqual(report["status"], "PDF_IMAGES_RESTORED")
         self.assertEqual(report["layout"]["clipped_draws"], 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows access lists")
+    def test_restored_pdf_keeps_the_permissions_of_its_folder(self):
+        from tools.pdf_images import check_conversion
+
+        def access(path):
+            text = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True).stdout
+            return sorted(line.strip() for line in text.replace(str(path), "").splitlines()[:-1])
+        # A normal folder lets the Users group read; a private temporary one does not.
+        subprocess.run(["icacls", str(self.src.parent), "/grant", "*S-1-5-32-545:(OI)(CI)R"],
+                       capture_output=True, check=True)
+        self.make()
+        epub = self.make_epub(120)
+        self.assertEqual(check_conversion(epub, self.src)["status"], "PDF_IMAGES_RESTORED")
+        self.assertEqual(access(self.src), access(epub))
 
     def test_body_mismatch_blocks_requested_output(self):
         self.make()
