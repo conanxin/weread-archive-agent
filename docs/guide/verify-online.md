@@ -34,6 +34,28 @@ python wereadlab.py health-check --book-dir $book --live --json
 
 只有 `HEALTH_OK` 返回 0。它说明脚本仍可用，不证明整本书完整。
 
+## 抽查旧书有没有漏内容（spot-check）
+
+离线核验只拿成品与已下载的章节比较，发现不了下载时就漏掉的内容。`spot-check` 重新读取几章，只找“网站上有、本地没有”的正文和图片：
+
+```powershell
+python wereadlab.py spot-check --book-dir $book --live --json
+```
+
+- 每本默认查 3 章，优先选只存了纯文字的、字数偏少的和最长的章节。版权页的估算字数一向偏高，不参与挑选。只查一本时可用 `--ordinals 3 10` 指定。
+- `--book-dir` 后面可以写多本，一次最多 5 本。登录、人工验证、网络或接口出问题时立即停止；某一本的本地文件有问题时，继续查下一本。
+- 网站更换过章节编号时，按唯一的章节标题对应，并标明 `matched_by_title`。
+- 命令不改动书籍目录，报告只有数量，不含正文、标题和网址。
+
+| 状态 | 含义 | 怎么办 |
+| --- | --- | --- |
+| `SPOT_CHECK_LOSS_FOUND` | 抽到的章节缺正文或图片 | 看 `missing_characters`，以及 `source_images` 与 `local_images` 的差。只差一两张时，可能是章首图或装饰线 |
+| `SPOT_CHECK_STYLE_LOSS` | 文字和图片都在，但只存了纯文字版，缺标题和版式 | 想要原书版式时再重采 |
+| `SPOT_CHECK_INCONCLUSIVE` | 有章节无法比较，例如已从目录移除，或网站现在的内容更短 | 看 `reason` 和 `source_shorter` |
+| `SPOT_CHECK_NO_LOSS_IN_SAMPLE` | 抽到的章节没有缺失 | 不代表整本书完整 |
+
+少于 20 字的差别不算缺正文，通常是标题。需要重采时，请采到新目录，不要覆盖旧版。
+
 ## 采集后独立核对在线阅读器（reader-audit）
 
 建议在组装前执行。先运行 `python wereadlab.py doctor --json`，使用采集时已登录的本机环境、固定上游版本与对应书籍目录。每次明确选择 1 至 6 个队列序号，按批串行运行。浏览器会打开真实阅读页，平台可能记录阅读进度。全程只读本地章节，不写回会话或改动队列。

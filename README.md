@@ -104,7 +104,7 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 | 采集 | `export` · `catalog` · `queue init/status/run` · `repair` · `inspect` |
 | 成书 | `book assemble` |
 | 离线核验 | `format-audit` · `audit-coverage` · `pdf-images` · `pdf-layout` · `pdf-compare` |
-| 在线核验（须加 `--live`） | `health-check` · `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
+| 在线核验（须加 `--live`） | `health-check` · `spot-check` · `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
 
 用 `python wereadlab.py <命令> --help` 查看参数。加 `--json` 输出稳定的 `status` 字段；退出码 0 表示该步通过，2 表示失败或需要复核。
 

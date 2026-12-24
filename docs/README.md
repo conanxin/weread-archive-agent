@@ -12,7 +12,7 @@
 | [目录、队列与逐章采集](guide/capture.md) | `catalog`、`queue`、断点恢复、TXT 备用通道 |
 | [合并成书与阅读版](guide/assemble.md) | `book assemble`、分级目录、多份正文、版式处理 |
 | [离线核验](guide/verify-offline.md) | `format-audit`、`audit-coverage`、图文与注释保真、跨书回归 |
-| [在线核验](guide/verify-online.md) | `health-check`、`reader-audit`、`source-audit`、`screen-*` |
+| [在线核验](guide/verify-online.md) | `health-check`、`spot-check`、`reader-audit`、`source-audit`、`screen-*` |
 | [字图](guide/glyphs.md) | 确认生僻字图片、候选排序、铭文、跨书图库 |
 | [PDF 检查与比较](guide/pdf.md) | `pdf-layout`、`pdf-images`、`pdf-compare` |
 | [重复标题与版本化规则](guide/heading-policies.md) | v3–v13 规则对照表、独立候选版 |
