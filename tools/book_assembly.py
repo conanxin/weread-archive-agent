@@ -33,6 +33,15 @@ STYLE_LINK = re.compile(r"<link\b[^>]*>", re.I | re.S)
 SOURCE_ATTRIBUTE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 STYLESHEET_URL = re.compile(r"url\s*\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
 
+
+class ChapterProblem(ValueError):
+    """A saved chapter that cannot be used, with its queue number."""
+
+    def __init__(self, code: str, ordinal: int):
+        super().__init__(code)
+        self.ordinal = ordinal
+
+
 MIME_TYPES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -392,7 +401,10 @@ def assemble_book(
             coverage["unrecorded"].append(ordinal)
         elif len(record["bodies"]) > 1:
             from tools.chapter_bodies import verify_checkpoint
-            verify_checkpoint(item["file"], record)
+            try:
+                verify_checkpoint(item["file"], record)
+            except ET.ParseError as exc:
+                raise ChapterProblem("CHAPTER_MARKUP_INVALID", ordinal) from exc
             coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
             for number, part in enumerate(record["bodies"], 1):
                 if not part.get("text") and part.get("images") and not part.get("note_characters"):

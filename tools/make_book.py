@@ -7,7 +7,7 @@ from pathlib import Path
 from tools.preassembly_risk_audit import audit_book
 
 READY = "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
-KEYS = ("missing", "python", "install", "note", "file", "error_code", "pending", "running", "failed", "complete")
+KEYS = ("ordinal", "missing", "python", "install", "note", "file", "error_code", "pending", "running", "failed", "complete")
 PROBLEMS = {
     "MARKDOWN_IMAGE_COUNT_MISMATCH": "Markdown 的图片数与 EPUB 不一致",
     "MARKDOWN_UNRESOLVED_IMAGE": "Markdown 里有打不开的图片",
@@ -92,6 +92,8 @@ def summary(data: dict) -> str:
             lines.append("缺少：" + "、".join(data["missing"]))
             lines += ["  " + step for step in data["install"]]
         lines += [f"  {row['title']}　{row['book_dir']}" for row in data.get("matches", [])]
+        if data.get("ordinal"):
+            lines.append(f"出问题的是第 {data['ordinal']} 章")
         lines += [str(data[key]) for key in ("error_code", "file", "note") if data.get(key)]
         return "\n".join(lines)
     good = data["status"] == READY

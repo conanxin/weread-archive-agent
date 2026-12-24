@@ -701,6 +701,8 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
         output_dir = output_dir / "reading"
     target = output_dir / "book.epub"
     report_path = output_dir / "book.report.json"
+    # A failed run must not replace the report of an edition that still exists.
+    error_path = output_dir / "book.error.json"
     formats = formats | {"epub"}
     if reading_edition and "pdf" in formats and (missing := missing_pdf_parts()):
         return pdf_not_ready(missing)
@@ -771,12 +773,19 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
             data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
             data["artifacts"] = artifacts
             data["missing_formats"] = failures
+        if "artifacts" not in data:
+            return save_report(error_path, data)
+        error_path.unlink(missing_ok=True)
         return save_report(report_path, data)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError) as exc:
-        return save_report(report_path, result("ASSEMBLY_ERROR", error_code=(
+        data = result("ASSEMBLY_ERROR", error_code=(
             str(exc) if str(exc).isupper() and len(str(exc)) < 80
             else type(exc).__name__
-        ), note="未标记整书完成；请检查本地章节队列和报告"))
+        ), note="未标记整书完成；请检查本地章节队列和报告")
+        if hasattr(exc, "ordinal"):
+            data.update(ordinal=exc.ordinal, note="这一章由较早版本的程序保存，现在的核对方式读不了。"
+                        "已有成书不受影响；要重新生成，需要先把这本书重采到新目录。")
+        return save_report(error_path, data)
 
 
 def main(argv: list[str] | None = None) -> int:

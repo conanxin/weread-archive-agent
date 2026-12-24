@@ -26,6 +26,26 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --format epub --f
 - 生成 `.local/library/<reader-id>/final/book.epub`、`book.pdf`、`book/fulltext.md` 和 `book.report.json`。状态 `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` 仍须人工抽查首章、中间章、末章及图文顺序，**不等于 `FULL_BOOK_CONFIRMED`**。
 - 不会触发公开发布或自动 Drive 上传；后续步骤见[私有云盘交付核验](private-delivery.md)。
 
+## 一条命令成书（make-book）
+
+章节采完后，平时用这一条就够：
+
+```powershell
+python wereadlab.py make-book "书名"          # EPUB、Markdown、TXT
+python wereadlab.py make-book "书名" --pdf    # 再加 PDF
+```
+
+- 书名可以只写一部分，也可以写书籍目录。符合的书不止一本时，返回 `BOOK_AMBIGUOUS` 并列出目录，不会自己猜。
+- 它等同于下面的 `book assemble --reading-edition` 加格式核对，并把结果缩成几行：文件位置和大小、是否通过、缺图、只有纯文字的章节、建议翻看的章节。完整内容仍在 `book.report.json`。
+- 加 `--pdf` 时，开始前先检查 Calibre、PyMuPDF 和 Pillow。缺少时返回 `PDF_COMPONENTS_MISSING` 和安装命令，不改动已有文件。电脑上装了多个 Python 时，请用命令里显示的那一个。
+- 旧的 EPUB 或 PDF 正被阅读器打开时返回 `OUTPUT_IN_USE`，关闭后重跑即可。
+- 不加 `--pdf` 时，目录里以前的 PDF 会保留，并提示它没有更新。
+- 生成失败时，原因写入 `book.error.json`，原来的 `book.report.json` 不变。`CHAPTER_MARKUP_INVALID` 表示这一章由较早版本的程序保存，需要把书重采到新目录才能重新生成；已有成书不受影响。
+
+### 省去重复图片
+
+章节包里常有两份内容完全相同的图片，正文只用其中一份。组装时会省去没用到的那一份，EPUB 通常能小一半。没被引用、但内容独一无二的图片仍会保留，因为它可能是漏引用的插图。省去的数量记在 `duplicate_images_omitted`。
+
 ## 生成并核对阅读版
 
 ```powershell

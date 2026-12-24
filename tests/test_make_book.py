@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 import zipfile
 
 import wereadlab as app
@@ -132,6 +133,19 @@ class MakeBookTests(Base):
         self.assertEqual(code, 2)
         self.assertIn("转换 PDF 失败", out)
         self.assertTrue((self.book / "final/reading/book.epub").is_file())
+
+    def test_failed_rebuild_names_the_chapter_and_keeps_the_good_report(self):
+        self.make(str(self.book))
+        report = self.book / "final/reading/book.report.json"
+        good = report.read_bytes()
+        with mock.patch("tools.chapter_bodies.verify_checkpoint", side_effect=ET.ParseError("duplicate attribute")):
+            code, out, _ = self.make(str(self.book), "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["error_code"], data["ordinal"]), (2, "CHAPTER_MARKUP_INVALID", 1))
+        self.assertEqual(report.read_bytes(), good)
+        self.assertTrue(report.with_name("book.error.json").is_file())
+        self.make(str(self.book))
+        self.assertFalse(report.with_name("book.error.json").exists())
 
     def test_open_output_is_noticed_first(self):
         self.build()

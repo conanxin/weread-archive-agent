@@ -119,6 +119,7 @@ Status date: 2026-12-24. Scope: personal-scale local automation; optional NAS an
 - [x] 提取入口集中到 `tools/extraction.py`；新增 `health-check`。
 - [x] 修复 `export` 丢失分段章节正文却报告成功的问题；`start.cmd` 自动选取有正文的章节。
 - [x] 新增 `spot-check`，抽查旧书在采集时是否漏了正文或图片；5 本试查已完成。
+- [x] 新增 `make-book`：一条命令成书，开始前检查 PDF 组件；组装时省去内容相同的未引用图片。
 - [ ] 用 `spot-check` 查完其余旧书，列出确需重采的书。
 - [ ] 健康检查报告接口改变，或本人决定提前准备时，再做网页 Canvas 两章原型。
 
