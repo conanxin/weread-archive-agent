@@ -55,6 +55,18 @@ class SpotCheckTests(BookBase):
         del upstream.CHAPTERS[5]
         self.assertEqual(self.spot(ordinals=[4])["status"], "SPOT_CHECK_INCONCLUSIVE")
 
+    def test_reissued_chapter_ids_are_matched_by_unique_title(self):
+        upstream.CHAPTERS[50] = upstream.CHAPTERS.pop(5)
+        book = self.spot(ordinals=[4])["books"][0]
+        self.assertEqual((book["status"], book["catalog_unchanged"]), ("SPOT_CHECK_NO_LOSS_IN_SAMPLE", False))
+        self.assertTrue(book["results"][0]["matched_by_title"])
+        upstream.CHAPTERS[51] = upstream.CHAPTERS[50]
+        self.assertEqual(self.spot(ordinals=[4])["status"], "SPOT_CHECK_INCONCLUSIVE")
+
+    def test_missing_layout_alone_is_a_separate_result(self):
+        (self.book / "chapters" / "0004.txt-fallback.partial.epub").write_bytes(b"x")
+        self.assertEqual(self.spot(ordinals=[4])["status"], "SPOT_CHECK_STYLE_LOSS")
+
     def test_plain_and_low_ratio_chapters_come_first(self):
         (self.book / "chapters" / "0001.txt-fallback.partial.epub").write_bytes(b"x")
         self.assertIn(1, choose_ordinals(self.book))

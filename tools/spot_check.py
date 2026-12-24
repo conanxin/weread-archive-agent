@@ -80,14 +80,15 @@ def choose_ordinals(root: Path, limit: int = MAX_CHAPTERS) -> list[int]:
     """Prefer chapters where a loss is most likely: plain-text ones, short ones, long ones."""
     with closing(sqlite3.connect((root / "chapters.sqlite").resolve().as_uri() + "?mode=ro",
                                  uri=True)) as db:
-        rows = db.execute("SELECT ordinal,provider_words,artifact_path FROM chapters "
+        rows = db.execute("SELECT ordinal,provider_words,artifact_path,chapter_title FROM chapters "
                           "WHERE state='COMPLETE' ORDER BY ordinal").fetchall()
     words, ratio, plain = {}, {}, []
-    for ordinal, estimate, relative in rows:
+    for ordinal, estimate, relative, title in rows:
         words[ordinal] = int(estimate or 0)
         if (root / "chapters" / f"{ordinal:04d}.txt-fallback.partial.epub").is_file():
             plain.append(ordinal)
-        elif words[ordinal] >= RATIO_WORDS:
+        elif words[ordinal] >= RATIO_WORDS and "版权" not in str(title):
+            # Copyright pages are always far below their estimate.
             with zipfile.ZipFile(root / relative) as book:
                 markup = "".join(book.read(name).decode("utf-8-sig") for name in book.namelist()
                                  if re.search(r"/chapter_\d+\.xhtml$", name))
@@ -117,24 +118,41 @@ def compare(source: str, saved: str, *, plain: bool) -> dict:
     return {**here, "findings": findings, "source_shorter": shorter and not plain}
 
 
+def match_chapter(uid: str, local: list[dict], online: list[dict]):
+    """The site can reissue a book under new chapter ids. A unique title still identifies it."""
+    for row in online:
+        if str(row["chapterUid"]) == uid:
+            return row, False
+    title = next(str(row["title"]) for row in local if str(row["chapter_uid"]) == uid)
+    same = [row for row in online if str(row.get("title")) == title]
+    if len(same) == 1 and sum(str(row["title"]) == title for row in local) == 1:
+        return same[0], True
+    return None, False
+
+
 def check_book(root: Path, *, provider, client, ordinals=None, sleep: float = 0.5) -> dict:
     report = {"book_dir": root.name, "results": []}
     stage = "LOCAL"
     try:
-        catalog, _, chapters = local_chapters(root, ordinals or choose_ordinals(root))
+        catalog, selected, chapters = local_chapters(root, ordinals or choose_ordinals(root))
         stage = "CATALOG"
         reader_url = "https://weread.qq.com/web/reader/" + str(catalog["book"]["reader_id"])
         state, _, online = open_book(provider, client, reader_url)
-        rows = {str(row["chapterUid"]): row for row in readable_chapters(online)}
+        rows = readable_chapters(online)
+        report["catalog_unchanged"] = ([str(row["chapterUid"]) for row in rows]
+                                       == [str(row["chapter_uid"]) for row in selected])
         for chapter in chapters:
             result = {"ordinal": chapter["ordinal"]}
             report["results"].append(result)
-            if chapter["uid"] not in rows:
+            row, by_title = match_chapter(chapter["uid"], selected, rows)
+            if by_title:
+                result["matched_by_title"] = True
+            if row is None:
                 result["reason"] = "CHAPTER_REMOVED_FROM_CATALOG"
                 continue
             stage = "CHAPTER"
             _, source, _, _ = provider.fetch_chapter(
-                client, book_id=str(state.book_id), chapter=rows[chapter["uid"]],
+                client, book_id=str(state.book_id), chapter=row,
                 sleep_seconds=sleep, content_format=["auto"])
             stage = "COMPARE"
             if not BodyScan(source).parts:
@@ -145,11 +163,14 @@ def check_book(root: Path, *, provider, client, ordinals=None, sleep: float = 0.
         # Messages can hold URLs, so only the category and type leave this function.
         report.update(reason=classify(exc, stage), stage=stage, error_type=type(exc).__name__)
     done = [row for row in report["results"] if "findings" in row]
-    if any(row["findings"] for row in done):
+    findings = {name for row in done for name in row["findings"]}
+    if findings - {"PLAIN_TEXT_ONLY"}:
         status = "SPOT_CHECK_LOSS_FOUND"
     elif report.get("reason") or len(done) < len(report["results"]) or any(
             row["source_shorter"] for row in done):
         status = "SPOT_CHECK_INCONCLUSIVE"
+    elif findings:
+        status = "SPOT_CHECK_STYLE_LOSS"
     else:
         status = "SPOT_CHECK_NO_LOSS_IN_SAMPLE"
     return {"status": status, **report}
@@ -177,7 +198,7 @@ def spot_check(*, book_dirs, cookie_file: Path, upstream_script: Path, ordinals=
                 break
     found = {row["status"] for row in books}
     status = stopped or next((name for name in (
-        "SPOT_CHECK_LOSS_FOUND", "SPOT_CHECK_INCONCLUSIVE") if name in found),
+        "SPOT_CHECK_LOSS_FOUND", "SPOT_CHECK_INCONCLUSIVE", "SPOT_CHECK_STYLE_LOSS") if name in found),
         "SPOT_CHECK_NO_LOSS_IN_SAMPLE")
     return {"status": status, "books": books, "not_checked": len(book_dirs) - len(books),
             "note": "只对照抽到的章节。没有发现缺失不代表整本书完整。"}
