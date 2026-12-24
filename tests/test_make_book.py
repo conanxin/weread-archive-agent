@@ -12,19 +12,33 @@ import zipfile
 
 import wereadlab as app
 from test_chapter_worker import FixtureProvider, fixture_workspace, run
+from test_reading_fidelity import MultiProvider
 from tools.cached_source_parity import verify_cached_source
+from tools.repair_epub_images import repair_epub_images
 
 USED, LOST, STYLE = (b"\x89PNG\r\n\x1a\n" + bytes([n]) * 5000 for n in (1, 2, 3))
 
 
-class MakeBookTests(unittest.TestCase):
+class Base(unittest.TestCase):
+    provider = MultiProvider
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.book, self.catalog, self.db, cookie = fixture_workspace(self.root)
-        self.assertEqual(run(FixtureProvider(), self.catalog, self.db, cookie, limit=2)["complete"], 2)
+        done = run(self.provider(), self.catalog, self.db, cookie, limit=2, repairer=lambda src, dest, **_:
+                   repair_epub_images(src, dest, downloader=lambda url: self.fail("network")))
+        self.assertEqual(done["complete"], 2)
         self.title = json.loads(self.catalog.read_text(encoding="utf-8"))["book"]["title"]
+
+    def build(self):
+        db = self.book / "chapters.sqlite"
+        return app.build_book(db, formats={"epub"}, reading_edition=True)
+
+
+class SparePictureTests(Base):
+    provider = FixtureProvider
 
     def add_pictures(self):
         for ordinal in (1, 2):
@@ -54,17 +68,6 @@ class MakeBookTests(unittest.TestCase):
                        (hashlib.sha256(path.read_bytes()).hexdigest(), ordinal))
             db.commit()
 
-    def make(self, *args, **patches):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.multiple(app, LIBRARY=self.book.parent, **patches), \
-             redirect_stdout(out), redirect_stderr(err):
-            code = app.main(["make-book", *args])
-        return code, out.getvalue(), err.getvalue()
-
-    def build(self):
-        db = self.book / "chapters.sqlite"
-        return app.build_book(db, formats={"epub"}, reading_edition=True)
-
     def test_only_identical_spare_pictures_are_left_out(self):
         self.add_pictures()
         report = self.build()
@@ -87,6 +90,15 @@ class MakeBookTests(unittest.TestCase):
                 z.writestr(name, data)
         self.assertIn("IMAGE_MANIFEST_HASH_MULTISET_MISMATCH",
                       verify_cached_source(self.book, epub, heading_policy="reading")["issue_codes"])
+
+
+class MakeBookTests(Base):
+    def make(self, *args, **patches):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(app, LIBRARY=self.book.parent, **patches), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = app.main(["make-book", *args])
+        return code, out.getvalue(), err.getvalue()
 
     def test_title_builds_everything_and_answers_briefly(self):
         code, out, err = self.make(self.title[:3], "--json")
