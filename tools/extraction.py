@@ -5,6 +5,7 @@ exported EPUB. A second extraction source would have to offer the same names.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
@@ -63,6 +64,24 @@ def choose_chapters(chapters, *, limit=0, skip=0, min_words=0):
     return rows[:limit] if limit else rows
 
 
+def distinct_assets(assets: list) -> list:
+    """Give every delivered picture its own path.
+
+    Very long names arrive as a bare extension, so two such pictures in one
+    chapter would otherwise overwrite each other in the EPUB.
+    """
+    taken: dict[str, bytes] = {}
+    result = []
+    for index, asset in enumerate(assets, 1):
+        folder, _, name = asset.href.rpartition("/")
+        if name.startswith(".") or taken.get(asset.href, asset.data) != asset.data:
+            suffix = name[name.rfind("."):]
+            asset = replace(asset, href=f"{folder}/unnamed_{index:03d}{suffix}")
+        taken[asset.href] = asset.data
+        result.append(asset)
+    return result
+
+
 def _verify_document(markup: str, source: str, stats: list[dict]) -> None:
     """The upstream writer keeps the first body only, so check what was written."""
     from tools.chapter_bodies import evidence, image_evidence, verify_parts, _without_title
@@ -103,7 +122,7 @@ def fetch_export_epub(
         words = int(row["wordCount"])
         characters = len(normalized_body(source)) if stats else len("".join(source.split()))
         css = css or chapter_css
-        documents.append((title, merged, assets))
+        documents.append((title, merged, distinct_assets(assets)))
         sources.append((source, stats))
         receipts.append({
             "index": index, "provider_words": words, "text_characters": characters,

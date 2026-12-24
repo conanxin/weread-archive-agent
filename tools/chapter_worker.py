@@ -19,7 +19,7 @@ import sqlite3
 import sys
 from typing import Any, Callable
 
-from tools.extraction import load_provider, open_book, readable_chapters
+from tools.extraction import distinct_assets, load_provider, open_book, readable_chapters
 from tools.chapter_bodies import (MarkupConflict, check_bindings, evidence, image_evidence, merge_bodies,
                                   require_receipt, verify_checkpoint, verify_single_images, verify_written)
 from tools.checkpoint_queue import queue_report
@@ -269,7 +269,7 @@ def _resume_or_capture(
         # Persist raw chapter atomically. Interrupted raw writes are not adopted.
         staged = raw.with_name(raw.name + ".writing")
         provider.write_epub(
-            staged, title=title, author="", chapters=[(title, merged, assets)],
+            staged, title=title, author="", chapters=[(title, merged, distinct_assets(assets))],
             css=css,
         )
         checked = inspector(staged, expected=1)

@@ -19,12 +19,17 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from tools.image_refs import IMAGE_TAG
+from tools.image_refs import IMAGE_TAG, image_dimensions
 
 ALLOWED_IMAGE_HOSTS = {"res.weread.qq.com"}
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 IMAGE_SOURCE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 IMAGE_ALT = re.compile(r"(?<![\w:-])alt\s*=\s*(['\"])(.*?)\1", re.I | re.S)
+IMAGE_SIZE = re.compile(r"""data-w\s*=\s*(['"])(\d+)px\1.*?data-ratio\s*=\s*(['"])([\d.]+)\3""", re.I | re.S)
+# CB_<book>_<six-character variant><picture><five-digit checksum>. The text links
+# to one variant on the image host, the chapter package carries another. In 1263
+# pairs from 44 books both files were byte-identical.
+IMAGE_NAME = re.compile(r"(CB_[A-Za-z0-9]+_)[A-Za-z0-9]{6}(.{8,})[0-9a-f]{5}\.(?:jpe?g|png|gif|webp)", re.I)
 PACKAGE_NS = "http://www.idpf.org/2007/opf"
 IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0 Safari/537.36"
 
@@ -112,6 +117,54 @@ def _local_image_path(document: str, url: str) -> str | None:
     ))
 
 
+def _image_name(url: str):
+    match = IMAGE_NAME.fullmatch(posixpath.basename(urllib.parse.urlsplit(url).path))
+    return match and match.groups()
+
+
+def _stated_size(tag: str):
+    size = IMAGE_SIZE.search(tag)
+    return (int(size[2]), float(size[4])) if size else None
+
+
+def _packaged_image(book: zipfile.ZipFile, url: str, tag: str, body: str) -> bytes | None:
+    """Find a dead link's image among the files delivered with the chapter.
+
+    Require the same book and picture name, the size stated in the text and a
+    single matching picture. Very long names arrive without any name. Those are
+    paired by size, if no other unnamed reference or picture shares that size.
+    Anything else stays reported as missing.
+    """
+    wanted, size = _image_name(url), _stated_size(tag)
+    if not wanted or not size:
+        return None
+
+    def fits(data: bytes) -> bool:
+        actual = image_dimensions(data)
+        # The stated ratio is rounded to three decimals.
+        return bool(actual and actual[0] == size[0]
+                    and abs(actual[1] - size[0] * size[1]) <= 1 + size[0] * 0.0005)
+
+    named, unnamed = {}, []
+    for path in book.namelist():
+        name = posixpath.basename(path)
+        if name.startswith((".", "unnamed_")):
+            unnamed.append(path)
+        elif _image_name(name):
+            named.setdefault(_image_name(name), []).append(path)
+    if wanted in named:
+        found = {data for path in named[wanted] if fits(data := book.read(path))}
+        return found.pop() if len(found) == 1 else None
+    rivals = set()
+    for match in IMAGE_TAG.finditer(body):
+        source = IMAGE_SOURCE.search(match[0])
+        other = html.unescape(source[2].strip()) if source else ""
+        if _image_name(other) not in named and _stated_size(match[0]) == size:
+            rivals.add(other)
+    found = {data for path in unnamed if fits(data := book.read(path))}
+    return found.pop() if len(found) == 1 and rivals == {url} else None
+
+
 def _error_reason(exc: Exception) -> str:
     # Do not leak image URLs, cookies or HTTP response bodies into reports.
     if isinstance(exc, urllib.error.HTTPError):
@@ -147,6 +200,7 @@ def repair_epub_images(
     download = downloader or make_downloader(cookie_file)
     fetched: dict[str, tuple[str, Path, str]] = {}
     failures: dict[str, str] = {}
+    packaged: set[str] = set()
     modified: dict[str, bytes] = {}
     note_markers = 0
     remote_occurrences = 0
@@ -163,7 +217,7 @@ def repair_epub_images(
                 n for n in src.namelist()
                 if n.lower().endswith((".xhtml", ".html", ".htm"))
             ]
-            def transform_tag(tag: str, document: str) -> str:
+            def transform_tag(tag: str, document: str, body: str) -> str:
                 nonlocal note_markers, remote_occurrences
                 source_attr = IMAGE_SOURCE.search(tag)
                 if not source_attr:
@@ -191,7 +245,13 @@ def repair_epub_images(
                         failures[raw_src] = "IMAGE_LIMIT_REACHED"
                     else:
                         try:
-                            data, ext, mime = download(raw_src)
+                            try:
+                                data, ext, mime = download(raw_src)
+                            except urllib.error.HTTPError as exc:
+                                data = _packaged_image(src, raw_src, tag, body) if exc.code in (404, 410) else None
+                                if data is None:
+                                    raise
+                                packaged.add(raw_src)
                             if len(data) > MAX_IMAGE_BYTES:
                                 raise ValueError("Image exceeds size limit")
                             # Verify even injected test callbacks by content signature.
@@ -216,7 +276,7 @@ def repair_epub_images(
 
             for document in documents:
                 body = src.read(document).decode("utf-8-sig", errors="replace")
-                rewritten = IMAGE_TAG.sub(lambda m: transform_tag(m.group(0), document), body)
+                rewritten = IMAGE_TAG.sub(lambda m: transform_tag(m.group(0), document, body), body)
                 if rewritten != body:
                     modified[document] = rewritten.encode("utf-8")
 
@@ -254,7 +314,8 @@ def repair_epub_images(
         "output": str(destination),
         "remote_image_references": remote_occurrences,
         "remote_unique_urls": len(remote_urls),
-        "downloaded_unique_images": len(fetched),
+        "downloaded_unique_images": len(fetched) - len(packaged),
+        "packaged_images_used": len(packaged),
         "note_markers_substituted": note_markers,
         "download_failures": [
             {"url_sha256": hashlib.sha256(url.encode("utf-8")).hexdigest()[:16],

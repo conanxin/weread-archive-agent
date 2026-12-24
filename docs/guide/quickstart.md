@@ -60,7 +60,7 @@ python wereadlab.py repair --latest --format epub --format md --format pdf --jso
 python wereadlab.py inspect --latest --json
 ```
 
-图片修复只请求白名单 `https://res.weread.qq.com/` 的图片，将可下载资源写入 EPUB 并更新清单；重复 URL 只下载一次。原书缺失的 `Images/note.png` 用明显的文字注释标记 `〔注〕` 替代，不声称还原原图。无法下载的图片仍会导致 `IMAGE_ASSETS_INCOMPLETE`，不被静默跳过。修复文件另存为 `*.repaired.epub`，原始 `*.partial.epub` 保留。
+图片修复只请求白名单 `https://res.weread.qq.com/` 的图片，将可下载资源写入 EPUB 并更新清单；重复 URL 只下载一次。原书缺失的 `Images/note.png` 用明显的文字注释标记 `〔注〕` 替代，不声称还原原图。图片地址返回 404 或 410 时，会在随章节下载的文件中查找同一张图的另一个版本：书号、图名和正文标注的尺寸都要一致，而且只有一个匹配，才会使用。原名过长的图片在章节包里没有名字，改按尺寸配对，同章不能有第二张同尺寸的无名图片或引用。使用数量记入 `packaged_images_used`。其他无法下载的图片仍会导致 `IMAGE_ASSETS_INCOMPLETE`，不被静默跳过。修复文件另存为 `*.repaired.epub`，原始 `*.partial.epub` 保留。
 
 ## 导出结果
 
