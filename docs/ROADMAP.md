@@ -1,6 +1,6 @@
 # Roadmap — WeRead Archive Agent
 
-Status date: 2026-10-14 (P2-D2 retrospective). Scope: personal-scale local automation; optional NAS and BOOK-ID-SEARCH integration.
+Status date: 2026-12-24. Scope: personal-scale local automation; optional NAS and BOOK-ID-SEARCH integration.
 
 ## P0 — Runnable scaffold (this release)
 
@@ -26,7 +26,7 @@ Status date: 2026-10-14 (P2-D2 retrospective). Scope: personal-scale local autom
 - [x] SQLite metadata worklist initialized from verified catalog; no data fetch on queue init.
 - [x] Bounded one-chapter-per-run worker, independent EPUB checkpoints and SHA256 before COMPLETE; explicit retry of FAILED / INTERRUPTED.
 - [x] Real book: 22/22 chapter coverage, ordered EPUB assembly with complete SHA and spine checks.
-- [ ] Finish end-to-end resumable full-book release and catalog-to-spine QA; metadata queue alone is not sufficient.
+- [x] End-to-end resumable full-book capture and catalog-to-spine QA (`queue run --until-done`, `audit-coverage`).
 - [ ] Canvas-based fallback adapter selected only when technically applicable.
 - [ ] De-duplicate chapters and image assets, preserve stable reader and formal book IDs separately.
 - [ ] Limit concurrency to one book/session; backoff on errors and respect human challenges.
@@ -63,7 +63,7 @@ Status date: 2026-10-14 (P2-D2 retrospective). Scope: personal-scale local autom
 
 - [x] Cross-book real proof: two authorized books (22 and 66 eligible chapters) completed local machine QA; second private Drive release 7/7 downloaded bytes and file hashes verified.
 - [x] Offline allowlisted release manifest builder and fail-closed cloud-readback verifier with synthetic regression tests on wrong folder, duplicate names, missing SHA, bytes mismatch and ACL drift.
-- [ ] Build the separate authorized cloud upload/parent-reconciliation adapter, including resumable transitions and login boundaries (Issue #28).
+- [x] Separate cloud upload/parent-reconciliation adapter (P8-A, PR #42); live OAuth acceptance is tracked under P8 below (Issue #28).
 - [ ] Human source-reader image, caption, footnote and typography sign-off before `FULL_BOOK_CONFIRMED`.
 
 ## P4-A｜双书复盘与第三本迁移｜2026-10-17
@@ -71,16 +71,14 @@ Status date: 2026-10-14 (P2-D2 retrospective). Scope: personal-scale local autom
 - [x] 对第一本 22 章与第二本 66 章的来源、标题、注释、图片、PDF、私有交付失败模式做通用复盘，见 `docs/CROSS_BOOK_THIRD_BOOK_PLAYBOOK.md`。
 - [x] 修正 AGENTS.md 中过时且矛盾的 queue init/run 指令；新书全部队列操作明确指向返回的 book-specific catalog/SQLite，而非误选 `--latest`。
 - [x] Windows 本地工具 doctor 实际返回 READY，两个已存在的书籍 catalog 可以读取；私人第三本任务状态保留 `G0_TARGET_REQUIRED`，未抓取正文。
-- [ ] 收到第三本经授权的真实 reader URL，完成独立 catalog 和含实质正文的章节 pilot；**当前没有给定第三本，禁止猜 ID 或虚报正在导出**。
-- [ ] pilot 通过后才按 bounded queue 和每章 SHA 采集、合并、来源/视觉 QA、owner-only Drive 全量 SHA 回读，交付再与人工阅读签收分开。
+- [x] 第三本已完成目录、试采、有界采集、合并和私有云盘回读，结果见 P4-E。人工阅读签收仍单独进行。
 
 ## P4-E｜三本导书复盘与第四本复用准备｜2026-10-17
 
 - [x] 第三本 602/602 个条目完成有界采集、11 章路线图与后记共12处独立图文融合；来源缓存正文 602/602、引用图片37/37、资源86/86、PDF814页602书签、私有Drive 9/9 完整云端 SHA 回读。
 - [x] 归纳 22/66/602 三种不同目录结构与典型问题，更新新书执行契约和跨书经验文档 `docs/P4E_THREE_BOOK_POSTMORTEM_AND_NEXT_BOOK.md`。
 - [x] 新增只读 preassembly_risk_audit：识别可疑短章、未引用的大幅路线图及重复图片，不因 zip 完整就认定视觉完整；纯合成用例覆盖。
-- [ ] 用户指定第四本真实微信读书阅读页，取得独立目录、前中后小样与新书章队列。在此之前不推断 reader ID、不要复用前三本路径。
-- [ ] 下一本遵循有界续传、离线图文及注释QA、固定 A4 PDF、真实 owner-only Drive 父目录+完整 SHA 回读；整书人工阅读签收独立。
+- [x] 第四本已按同一流程完成，结果见 P4-H。
 
 ## P4-H｜四本导出复盘、第五本导出准备｜2026-10-17
 
@@ -88,8 +86,31 @@ Status date: 2026-10-14 (P2-D2 retrospective). Scope: personal-scale local autom
 - [x] 本地授权Drive实际目录核对发现EPUB再次错放根目录，按真实ID移动后验证 parent/唯一owner/大小；TXT旧下载入口失败、独立重试完整字节SHA通过。记录两条可复用故障和真实修复方法。
 - [x] 既有通用 private_release_manifest/private_release_verify 在第四本10份云端真实 metadata、下载SHA回执上再次独立返回 PRIVATE_DELIVERY_PASS；下一本优先复用此工具，不要重写验收器。
 - [x] 将22/66/602/146四种不同目录和故障的操作流程整理到 docs/P4H_FOUR_BOOK_POSTMORTEM_FIFTH_PLAYBOOK.md，并更新README/AGENTS历史指令。
-- [ ] 第五本书的用户指定真实 https://weread.qq.com/web/reader/... 链接（当前缺失）；没有目标时不猜书、不初始化实际章节队列，不从前四本复制数据。
-- [ ] 待第五本真实URL确认后运行G0-G2，建立独立catalog/SQLite、代表性前中后小样，再进行有界采集、预合并风险检测、来源保真、PDF与私有交付QA。全书人工阅读签收独立。
+- [x] 第五本已按同一流程完成，结果见 P5。
+
+## P5–P6｜第五、六本｜2026-10-17
+
+- [x] 第五本 74/74 章来源正文与 297/297 处正文图片引用一致，新增 v6 标题规则（PR #39），见 `docs/P5C_FIVE_BOOK_RETROSPECTIVE_SIXTH_PLAYBOOK.md`。
+- [x] 第六本 17/17 章、328/328 处图片引用一致，10/10 私有云盘回读；归纳 G0–G7 流程，见 `docs/P6G_SIX_BOOK_RETROSPECTIVE_SEVENTH_PLAYBOOK.md`。
+- [ ] 各本书的全书人工阅读签收（G7）。
+
+## P8｜第七本经验、云盘适配器与远程运维｜2026-10-17 至 10-19
+
+- [x] v7 标题规则、注释三层对照与 PDF 空白页分类（PR #43）。
+- [x] 指定父目录的 Drive 上传适配器、本地 OAuth 启用与合成测试（PR #42、#44）。
+- [x] Windows 远程连接的诊断与有界恢复（PR #46、#47）。
+- [ ] 用本人 OAuth 客户端运行 `tools.drive_live_smoke`，取得 `P8C_LOCAL_ADAPTER_REAL_API_PASS`。
+- [ ] 处理仍未合并的 PR #48（PDF 注释匹配前去除页码）。
+
+## 阅读版与分层核验｜2026-12-17 至 12-20（PR #55–#60）
+
+- [x] `--reading-edition`：分级目录、多份正文合并、夹图标题、边框与整页表图。
+- [x] `queue run --until-done`：分批续跑与末批复核。
+- [x] 字图确认、候选排序、铭文释读和跨书图库。
+- [x] 在线核验：`reader-audit`、`screen-audit`、`screen-book`、`screen-cross`。
+- [x] 离线核验：`format-audit`、`audit-coverage`、`pdf-images`、`pdf-layout`、`pdf-compare` 与跨书回归。
+- [x] 标题规则扩展到 v13，对照表见 `docs/guide/heading-policies.md`。
+- [x] README 精简，详细说明移入 `docs/guide/`（2026-12-24）。
 
 ## Decision gates
 
