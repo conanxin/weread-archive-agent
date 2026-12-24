@@ -27,6 +27,7 @@ from tools.reading_toc import ReadingTOC
 from tools.plate_layout import apply_plates
 from tools.inline_glyphs import label_images, read_map
 from tools.image_refs import IMAGE_TAG
+from tools.repair_epub_images import missing_images
 
 STYLE_LINK = re.compile(r"<link\b[^>]*>", re.I | re.S)
 SOURCE_ATTRIBUTE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
@@ -331,6 +332,10 @@ def assemble_book(
     toc = ReadingTOC() if reading_edition else None
     coverage = {"unrecorded": [], "multi_body": [], "image_only_parts": []}
     report["source_bodies"] = coverage
+    # Pictures the source no longer offers; the book shows a notice in their place.
+    report["missing_source_images"] = [
+        {"ordinal": item["ordinal"], "images": count}
+        for item in items if (count := missing_images(item["file"]))]
     checked_images = 0
     chapter_data = []
     media: list[tuple[str,str,Path,str]] = []

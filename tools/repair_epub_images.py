@@ -30,6 +30,9 @@ IMAGE_SIZE = re.compile(r"""data-w\s*=\s*(['"])(\d+)px\1.*?data-ratio\s*=\s*(['"
 # to one variant on the image host, the chapter package carries another. In 1263
 # pairs from 44 books both files were byte-identical.
 IMAGE_NAME = re.compile(r"(CB_[A-Za-z0-9]+_)[A-Za-z0-9]{6}(.{8,})[0-9a-f]{5}\.(?:jpe?g|png|gif|webp)", re.I)
+# Shown where a picture no longer exists at the source. It says so in the picture
+# itself, which keeps image counts, order and positions verifiable.
+MISSING_IMAGE = Path(__file__).with_name("missing_image.png")
 PACKAGE_NS = "http://www.idpf.org/2007/opf"
 IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0 Safari/537.36"
 
@@ -165,6 +168,14 @@ def _packaged_image(book: zipfile.ZipFile, url: str, tag: str, body: str) -> byt
     return found.pop() if len(found) == 1 and rivals == {url} else None
 
 
+def missing_images(epub: Path) -> int:
+    """Count the placeholder pictures in one finished chapter."""
+    notice = MISSING_IMAGE.read_bytes()
+    with zipfile.ZipFile(epub) as book:
+        return sum(info.file_size == len(notice) and book.read(info) == notice
+                   for info in book.infolist())
+
+
 def _error_reason(exc: Exception) -> str:
     # Do not leak image URLs, cookies or HTTP response bodies into reports.
     if isinstance(exc, urllib.error.HTTPError):
@@ -190,6 +201,7 @@ def repair_epub_images(
     cookie_file: Path | None = None,
     downloader=None,
     max_images: int = 500,
+    accept_missing: bool = False,
 ) -> dict:
     source, destination = source.resolve(), destination.resolve()
     if source == destination:
@@ -201,6 +213,7 @@ def repair_epub_images(
     fetched: dict[str, tuple[str, Path, str]] = {}
     failures: dict[str, str] = {}
     packaged: set[str] = set()
+    replaced: set[str] = set()
     modified: dict[str, bytes] = {}
     note_markers = 0
     remote_occurrences = 0
@@ -248,10 +261,16 @@ def repair_epub_images(
                             try:
                                 data, ext, mime = download(raw_src)
                             except urllib.error.HTTPError as exc:
-                                data = _packaged_image(src, raw_src, tag, body) if exc.code in (404, 410) else None
-                                if data is None:
+                                if exc.code not in (404, 410):
                                     raise
-                                packaged.add(raw_src)
+                                data = _packaged_image(src, raw_src, tag, body)
+                                if data is not None:
+                                    packaged.add(raw_src)
+                                elif accept_missing:
+                                    data = MISSING_IMAGE.read_bytes()
+                                    replaced.add(raw_src)
+                                else:
+                                    raise
                             if len(data) > MAX_IMAGE_BYTES:
                                 raise ValueError("Image exceeds size limit")
                             # Verify even injected test callbacks by content signature.
@@ -314,8 +333,9 @@ def repair_epub_images(
         "output": str(destination),
         "remote_image_references": remote_occurrences,
         "remote_unique_urls": len(remote_urls),
-        "downloaded_unique_images": len(fetched) - len(packaged),
+        "downloaded_unique_images": len(fetched) - len(packaged) - len(replaced),
         "packaged_images_used": len(packaged),
+        "missing_image_placeholders": len(replaced),
         "note_markers_substituted": note_markers,
         "download_failures": [
             {"url_sha256": hashlib.sha256(url.encode("utf-8")).hexdigest()[:16],
