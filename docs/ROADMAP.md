@@ -112,6 +112,11 @@ Status date: 2026-12-24. Scope: personal-scale local automation; optional NAS an
 - [x] 标题规则扩展到 v13，对照表见 `docs/guide/heading-policies.md`。
 - [x] README 精简，详细说明移入 `docs/guide/`（2026-12-24）。
 
+## 上游停止公开代码｜2026-12-24
+
+- [x] 上游主分支已删除全部代码；改为安装固定提交，`--update` 在脚本缺失时拒绝更新。
+- [ ] 评估备用提取方案，避免依赖单一上游（Issue #3）。
+
 ## Decision gates
 
 - `STRUCTURE_PASS_COMPLETENESS_UNVERIFIED` never means `FULL_TEXT_CONFIRMED`.

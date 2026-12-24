@@ -40,6 +40,10 @@ VERSION = "0.1.0"
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("WEREADLAB_HOME", str(ROOT / ".local"))).expanduser().resolve()
 UPSTREAM_REPO = "https://github.com/finlater/weread.koplugin.git"
+# Last reviewed commit. Upstream removed all code from its main branch in
+# December 2026, so never install from the branch head.
+UPSTREAM_SHA = "2bee0cc66c871c8781fef5078f1636662618e24e"
+UPSTREAM_SCRIPT = "scripts/fetch_weread_epub.py"
 UPSTREAM = HOME / "upstream" / "weread.koplugin"
 COOKIE = HOME / "session" / "weread.cookies.txt"
 BROWSER = HOME / "session" / "chromium-profile"
@@ -88,18 +92,29 @@ def git_commit(path: Path) -> str | None:
 def ensure_upstream(*, update: bool = False) -> Path:
     if not shutil.which("git"):
         raise RuntimeError("未安装 Git。请先安装 https://git-scm.com/")
-    if not UPSTREAM.exists():
-        UPSTREAM.parent.mkdir(parents=True, exist_ok=True)
-        proc = run(["git", "clone", "--depth", "1", UPSTREAM_REPO, str(UPSTREAM)])
-        if proc.returncode:
-            raise RuntimeError("获取 EPUB 适配器失败：" + proc.stderr[-500:])
-    elif update:
-        proc = run(["git", "-C", str(UPSTREAM), "pull", "--ff-only"])
+    script = UPSTREAM / UPSTREAM_SCRIPT
+    git = ["git", "-C", str(UPSTREAM)]
+    if not script.is_file():
+        # First install, or a checkout emptied by an earlier update.
+        UPSTREAM.mkdir(parents=True, exist_ok=True)
+        for step in ([] if (UPSTREAM / ".git").exists() else [["init", "-q"]]) + [
+            ["fetch", "-q", "--depth", "1", UPSTREAM_REPO, UPSTREAM_SHA],
+            ["checkout", "-q", "--force", "--detach", UPSTREAM_SHA],
+        ]:
+            proc = run(git + step)
+            if proc.returncode:
+                raise RuntimeError(f"获取固定版本 {UPSTREAM_SHA[:10]} 失败：" + proc.stderr[-500:])
+        if not script.is_file():
+            raise RuntimeError(f"固定版本中找不到 {UPSTREAM_SCRIPT}")
+    if update:
+        proc = run(git + ["fetch", "-q", UPSTREAM_REPO, "HEAD"])
         if proc.returncode:
             raise RuntimeError("上游更新失败：" + proc.stderr[-500:])
-    script = UPSTREAM / "scripts" / "fetch_weread_epub.py"
-    if not script.is_file():
-        raise RuntimeError("上游仓库中找不到 scripts/fetch_weread_epub.py")
+        if run(git + ["cat-file", "-e", f"FETCH_HEAD:{UPSTREAM_SCRIPT}"]).returncode:
+            raise RuntimeError(f"上游最新版已没有 {UPSTREAM_SCRIPT}，未更新，本地版本保持不变")
+        proc = run(git + ["merge", "-q", "--ff-only", "FETCH_HEAD"])
+        if proc.returncode:
+            raise RuntimeError("上游更新失败：" + proc.stderr[-500:])
     return script
 
 

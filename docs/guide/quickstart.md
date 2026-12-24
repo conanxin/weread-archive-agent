@@ -36,7 +36,9 @@ python wereadlab.py status --json
 `SESSION_SAVED` 表示 Cookie 已保存在本机，不代表已经确认能读取目标书籍；真实可用性要由后续试导出来验证。
 
 - `login` 首次安装 Python Playwright（需要联网）并打开本地浏览器供本人扫码；未装 Chromium 时依提示安装一次。**无人值守 Agent 不应尝试自动扫码。**
-- `export` 首次自动浅克隆上游仓库至 `.local/upstream/`。上游不在每次运行时自动更新，保持版本可复现。需要更新时执行 `python wereadlab.py upstream --update`。
+- `export` 首次运行时，会把上游的固定提交 `2bee0cc` 下载到 `.local/upstream/`，之后不自动更新。脚本缺失时会重新下载这个提交。
+- 上游已于 2026 年 12 月删除主分支上的全部代码，历史提交以后也可能无法下载，建议把 `.local/upstream/` 另外备份一份。
+- `python wereadlab.py upstream --update` 会先检查上游最新版。如果提取脚本已不存在，就返回 `UPSTREAM_ERROR`，本地版本保持不变。
 - 默认执行 **2 章试导出**，即目录中前两个被识别为可读的章节，可能只是扉页/版权页。可以传 `--sample 2 --skip 4` 抽查目录中第 5、6 个可读章节；两次抽查结果会分开保存，避免误用缓存。整书任务建议走可断点续跑的章节队列。
 - `inspect --latest --json` 在本地逐章列出标题、文字字符数和图片引用数，**不再联网抓书**。看到 `STRUCTURE_PASS_COMPLETENESS_UNVERIFIED` 只表示结构正常，不证明全文齐全或文字完全正确。
 - 默认若 EPUB 已存在会直接复用，避免重复请求。需要重试传 `--force`。

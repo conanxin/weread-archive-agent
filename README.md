@@ -81,7 +81,8 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 
 ## 工作原理与边界
 
-- 章节提取调用 [finlater/weread.koplugin](https://github.com/finlater/weread.koplugin) 的独立脚本（AGPL-3.0），首次运行时下载到 `.local/upstream/` 并固定版本。本仓库不包含它的源码。
+- 章节提取调用 [finlater/weread.koplugin](https://github.com/finlater/weread.koplugin) 的独立脚本（AGPL-3.0），首次运行时把固定提交 `2bee0cc` 下载到 `.local/upstream/`。本仓库不包含它的源码。
+- 该上游已于 2026 年 12 月删除主分支上的全部代码，目前只能从历史提交取得。请备份好 `.local/upstream/`。
 - 本仓库负责任务编排、格式转换、校验和 Agent 接口，采用 [MIT 许可](LICENSE)。
 - 网页版无法阅读的书不保证能提取。请只处理自己有权限访问的内容，不要把书籍文件、Cookie 或登录日志提交到公开仓库。
 
