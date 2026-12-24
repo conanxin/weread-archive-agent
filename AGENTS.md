@@ -15,13 +15,13 @@ When the user gives a reader URL and asks to capture the book, run these steps i
 | 3. Queue | `python wereadlab.py queue init --catalog "BOOK/catalog.json" --json` | `QUEUE_READY` |
 | 4. Pilot | `python wereadlab.py queue run --db "BOOK/chapters.sqlite" --limit 1 --json`, then `python wereadlab.py inspect "BOOK/chapters/0001.epub" --json` | `WORKER_PROGRESS`, and a captured chapter has real body text. Repeat while the first chapters are only front matter |
 | 5. All chapters | `python wereadlab.py queue run --db "BOOK/chapters.sqlite" --limit 4 --until-done --json` | `CHAPTERS_FETCHED_PENDING_FULL_QA`; on `next_action: REVIEW_RISKS`, look at the listed chapters first |
-| 6. Reading edition | `python wereadlab.py book assemble --db "BOOK/chapters.sqlite" --reading-edition --format epub --format md --format txt --json` | `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` and `format_audit.status` is `FORMAT_AUDIT_PASS` |
+| 6. Reading edition | `python wereadlab.py make-book "BOOK" --json` | `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` with an empty `problems` list |
 
-- Add `--format pdf` only when the user wants a PDF. It needs Calibre, PyMuPDF and Pillow in the Python that runs the command; check that before step 6.
-- Step 5 can outlast a tool-call time limit. Run it in the background and poll `queue status --db "BOOK/chapters.sqlite" --json`. After an interruption, confirm the old process has ended and rerun the same command; finished chapters are kept. Never start a second worker for the same book.
+- Add `--pdf` to step 6 only when the user wants a PDF. `PDF_COMPONENTS_MISSING` is returned before any work starts and lists the install commands for the Python in use; run them only if the user agrees.
+- Steps 5 and 6 can outlast a tool-call time limit. Run them in the background; for step 5, poll `queue status --db "BOOK/chapters.sqlite" --json`. After an interruption, confirm the old process has ended and rerun the same command; finished chapters are kept. Never start a second worker for the same book.
 - To resume, find the book by the title in `.local/library/*/catalog.json` and start at step 5. A request for progress only needs `queue status`.
 - `login` waits for Enter in a terminal, so ask the user to run it and scan the code themselves.
-- Finish with a short report: title, chapters done / total, the files in `BOOK/final/reading/`, `missing_source_images` (step 6), `txt_fallback_ordinals` (step 5), and what was not checked against the web reader. Do not upload anything unless asked.
+- Finish with a short report: title, chapters done / total, the files in `BOOK/final/reading/`, `missing_source_images`, `plain_text_chapters` and `review_chapters` from step 6, and what was not checked against the web reader. Do not upload anything unless asked.
 
 ### When to stop
 
@@ -32,6 +32,7 @@ When the user gives a reader URL and asks to capture the book, run these steps i
 | `IMAGE_ASSETS_INCOMPLETE` | Rerun step 5 once with `--retry-failed`. If it fails again, ask the user to look at that chapter in the web reader |
 | `QUEUE_RETRY_REQUIRED` | Read the failed chapter's error first; use `--retry-failed` only when the cause is understood |
 | `UPSTREAM_ERROR`, or any sudden failure | Run `health-check --book-dir <a finished book> --live --json`; stop on `HEALTH_INTERFACE_CHANGED` |
+| `OUTPUT_IN_USE` | Ask the user to close the file in their reader, then rerun step 6 |
 | Anything else | Stop, keep all files, and report the exact status |
 
 ## Contract

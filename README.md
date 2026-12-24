@@ -74,11 +74,11 @@ python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 1 --json
 # 3. 没问题就分批跑完；中断后重跑同一条命令
 python wereadlab.py queue run --db "$book/chapters.sqlite" --limit 4 --until-done --json
 
-# 4. 生成阅读版，并自动核对各格式
-python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition --format epub --format md --format txt --json
+# 4. 一条命令成书：生成 EPUB、Markdown、TXT 并核对，最后给出简短结论
+python wereadlab.py make-book "书名"
 ```
 
-成品在 `$book/final/reading/`。需要 PDF 时，先运行 `python -m pip install "PyMuPDF>=1.24,<2" "Pillow>=10"`，再给第 4 步加上 `--format pdf`。
+书名可以只写一部分，也可以写目录。成品在 `$book/final/reading/`。需要 PDF 时加 `--pdf`，程序会先检查 Calibre、PyMuPDF 和 Pillow，缺哪个就给出安装命令。
 
 ## 使用手册
 
@@ -102,7 +102,7 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --reading-edition
 | --- | --- |
 | 环境 | `doctor` · `login` · `upstream` · `status` |
 | 采集 | `export` · `catalog` · `queue init/status/run` · `repair` · `inspect` |
-| 成书 | `book assemble` |
+| 成书 | `make-book` · `book assemble` |
 | 离线核验 | `format-audit` · `audit-coverage` · `pdf-images` · `pdf-layout` · `pdf-compare` |
 | 在线核验（须加 `--live`） | `health-check` · `spot-check` · `reader-audit` · `source-audit` · `screen-audit` · `screen-book` · `screen-cross` |
 

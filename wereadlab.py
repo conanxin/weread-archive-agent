@@ -13,6 +13,7 @@ import html
 from hashlib import sha256
 from html.parser import HTMLParser
 import http.cookiejar
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -142,6 +143,7 @@ def doctor() -> dict:
     return result("READY" if COOKIE.is_file() and shutil.which("git") else "NEEDS_SETUP",
                   python=sys.version.split()[0], git=bool(shutil.which("git")),
                   playwright=playwright_installed, calibre=bool(calibre()),
+                  pdf_components_missing=missing_pdf_parts(), python_path=sys.executable,
                   cookie_file_exists=COOKIE.is_file(), upstream_installed=(UPSTREAM / "scripts" / "fetch_weread_epub.py").is_file(),
                   upstream_sha=git_commit(UPSTREAM), data_home=str(HOME),
                   note="Cookie 文件存在只证明会话曾保存，不代表当前仍已登录；READY 也不表示实际书籍全文导出已验证")
@@ -670,6 +672,122 @@ def catalog_book(args) -> dict:
         ))
 
 
+PDF_INSTALL = {"Calibre": "从 https://calibre-ebook.com/ 安装 Calibre",
+               "PyMuPDF": "PyMuPDF>=1.24,<2", "Pillow": "Pillow>=10"}
+
+
+def missing_pdf_parts() -> list[str]:
+    """Everything a checked reading PDF needs, looked up in this very Python."""
+    found = {"Calibre": bool(calibre()),
+             "PyMuPDF": importlib.util.find_spec("fitz") is not None,
+             "Pillow": importlib.util.find_spec("PIL") is not None}
+    return [name for name, ok in found.items() if not ok]
+
+
+def pdf_not_ready(missing: list[str]) -> dict:
+    steps = [PDF_INSTALL["Calibre"]] if "Calibre" in missing else []
+    packages = " ".join(f'"{PDF_INSTALL[name]}"' for name in missing if name != "Calibre")
+    if packages:
+        steps.append(f'"{sys.executable}" -m pip install {packages}')
+    return result("PDF_COMPONENTS_MISSING", missing=missing, python=sys.executable, install=steps,
+                  note="还没有开始生成，已有文件没有改动。装好后重跑，或去掉 PDF。")
+
+
+def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=None,
+               glyph_preserve=None, max_assets: int = 4000, progress=lambda line: None) -> dict:
+    """Assemble one captured book, convert it and check every produced format."""
+    output_dir = db.parent / "final"
+    if reading_edition:
+        output_dir = output_dir / "reading"
+    target = output_dir / "book.epub"
+    report_path = output_dir / "book.report.json"
+    # A failed run must not replace the report of an edition that still exists.
+    error_path = output_dir / "book.error.json"
+    formats = formats | {"epub"}
+    if reading_edition and "pdf" in formats and (missing := missing_pdf_parts()):
+        return pdf_not_ready(missing)
+    # A PDF open in a viewer cannot be replaced on Windows. Find out before the long conversion.
+    for path in [target, *([target.with_suffix(".pdf")] if "pdf" in formats else [])]:
+        if path.is_file():
+            try:
+                path.open("r+b").close()
+            except OSError:
+                return result("OUTPUT_IN_USE", file=str(path),
+                              note="文件正被其他程序打开，或没有写入权限。请关闭阅读器后重跑，已有文件没有改动。")
+    try:
+        default_map = db.with_name("glyph-map.json")
+        mapping = glyph_map or (default_map if default_map.is_file() else None)
+        default_keep = db.with_name("glyph-preserve.json")
+        keep = glyph_preserve or (default_keep if default_keep.is_file() else None)
+        if keep:
+            read_preserve(keep, read_map(mapping))
+        progress("正在核对章节并合并 EPUB…")
+        data = result(**assemble_book(
+            db_path=db, catalog_path=db.with_name("catalog.json"),
+            output=target, inspector=inspect_epub, max_total_assets=max_assets,
+            reading_edition=reading_edition, glyph_map=mapping,
+        ))
+        if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
+            artifacts = {"epub": str(target)}
+            failures = []
+            if "md" in formats or "txt" in formats:
+                progress("正在生成 Markdown 和 TXT…")
+                converted = markdown_from_epub(
+                    target, target.with_suffix(""), include_text="txt" in formats,
+                    glyph_map=mapping, glyph_preserve=keep,
+                )
+                data["glyphs"] = converted["glyphs"]
+                data["markdown_images"] = {k: converted[k] for k in
+                                           ("images", "image_references", "non_glyph_references", "repeated_references")}
+                if converted["image_references"] != data["validation"]["image_references"]:
+                    failures.append("MARKDOWN_IMAGE_COUNT_MISMATCH")
+                artifacts.update({k: v for k, v in converted.items() if k in formats})
+                if converted["unresolved_images"]:
+                    failures.append("MARKDOWN_UNRESOLVED_IMAGE")
+            if "pdf" in formats:
+                converter = calibre()
+                if converter is None:
+                    failures.append("CALIBRE_NOT_FOUND")
+                else:
+                    progress("正在转换 PDF，图片多的书需要几分钟…")
+                    pdf = target.with_suffix(".pdf")
+                    proc = run([converter, str(target), str(pdf), "--paper-size", "a4"])
+                    if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
+                        artifacts["pdf"] = str(pdf)
+                        if reading_edition:
+                            from tools.pdf_images import check_conversion
+                            data["pdf_images"] = check_conversion(target, pdf)
+                            status = data["pdf_images"]["status"]
+                            if status not in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
+                                failures.append(status)
+                    else:
+                        failures.append("PDF_CONVERSION_FAILED")
+            if reading_edition:
+                from tools.format_audit import audit
+                progress("正在核对各格式…")
+                checks = audit(db.parent, glyph_map=mapping, glyph_preserve=keep,
+                               **{k: Path(v) for k, v in artifacts.items()})
+                data["format_audit"] = checks
+                if checks["status"] != "FORMAT_AUDIT_PASS":
+                    failures.append("FORMAT_AUDIT_REVIEW")
+            data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
+            data["artifacts"] = artifacts
+            data["missing_formats"] = failures
+        if "artifacts" not in data:
+            return save_report(error_path, data)
+        error_path.unlink(missing_ok=True)
+        return save_report(report_path, data)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError) as exc:
+        data = result("ASSEMBLY_ERROR", error_code=(
+            str(exc) if str(exc).isupper() and len(str(exc)) < 80
+            else type(exc).__name__
+        ), note="未标记整书完成；请检查本地章节队列和报告")
+        if hasattr(exc, "ordinal"):
+            data.update(ordinal=exc.ordinal, note="这一章由较早版本的程序保存，现在的核对方式读不了。"
+                        "已有成书不受影响；要重新生成，需要先把这本书重采到新目录。")
+        return save_report(error_path, data)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wereadlab", description="微信读书个人归档 Agent 工具（本地运行）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -705,6 +823,10 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
     qrun.add_argument("--json", action="store_true")
+    make = sub.add_parser("make-book", help="一条命令成书：合并、转换、核对，并给出简短结论")
+    make.add_argument("book", help="书名（可以只写一部分），或这本书的目录")
+    make.add_argument("--pdf", action="store_true", help="同时生成 PDF，开始前先检查所需组件")
+    make.add_argument("--json", action="store_true")
     book = sub.add_parser("book", help="从已完成章节合并 EPUB；不访问微信读书")
     book_sub = book.add_subparsers(dest="book_action", required=True)
     book_assemble = book_sub.add_parser("assemble", help="严格核验章数、UID、SHA 后合并")
@@ -931,6 +1053,14 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "make-book":
+        from tools.make_book import make_book, summary
+        data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
+                         progress=lambda line: print(line, file=sys.stderr, flush=True))
+        if not args.json:
+            print(summary(data))
+            return 0 if data["status"] == "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED" else 2
+        data = result(**data)
     elif args.command == "spot-check":
         from tools.spot_check import MAX_BOOKS, spot_check
         if len(args.book_dir) > MAX_BOOKS:
@@ -966,75 +1096,9 @@ def main(argv: list[str] | None = None) -> int:
         if db is None:
             data = result("QUEUE_NOT_FOUND", action="先运行 catalog 与 queue init")
         else:
-            output_dir = db.parent / "final"
-            if args.reading_edition:
-                output_dir = output_dir / "reading"
-            target = output_dir / "book.epub"
-            report_path = output_dir / "book.report.json"
-            formats = set(args.format or ["epub"])
-            formats.add("epub")
-            try:
-                default_map = db.with_name("glyph-map.json")
-                mapping = args.glyph_map or (default_map if default_map.is_file() else None)
-                default_keep = db.with_name("glyph-preserve.json")
-                keep = args.glyph_preserve or (default_keep if default_keep.is_file() else None)
-                if keep:
-                    read_preserve(keep, read_map(mapping))
-                data = result(**assemble_book(
-                    db_path=db, catalog_path=db.with_name("catalog.json"),
-                    output=target, inspector=inspect_epub, max_total_assets=args.max_assets,
-                    reading_edition=args.reading_edition, glyph_map=mapping,
-                ))
-                if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
-                    artifacts = {"epub": str(target)}
-                    failures = []
-                    if "md" in formats or "txt" in formats:
-                        converted = markdown_from_epub(
-                            target, target.with_suffix(""), include_text="txt" in formats,
-                            glyph_map=mapping, glyph_preserve=keep,
-                        )
-                        data["glyphs"] = converted["glyphs"]
-                        data["markdown_images"] = {k: converted[k] for k in
-                                                   ("images", "image_references", "non_glyph_references", "repeated_references")}
-                        if converted["image_references"] != data["validation"]["image_references"]:
-                            failures.append("MARKDOWN_IMAGE_COUNT_MISMATCH")
-                        artifacts.update({k:v for k,v in converted.items() if k in formats})
-                        if converted["unresolved_images"]:
-                            failures.append("MARKDOWN_UNRESOLVED_IMAGE")
-                    if "pdf" in formats:
-                        converter = calibre()
-                        if converter is None:
-                            failures.append("CALIBRE_NOT_FOUND")
-                        else:
-                            pdf = target.with_suffix(".pdf")
-                            proc = run([converter, str(target), str(pdf), "--paper-size", "a4"])
-                            if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
-                                artifacts["pdf"] = str(pdf)
-                                if args.reading_edition:
-                                    from tools.pdf_images import check_conversion
-                                    data["pdf_images"] = check_conversion(target, pdf)
-                                    status = data["pdf_images"]["status"]
-                                    if status not in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
-                                        failures.append(status)
-                            else:
-                                failures.append("PDF_CONVERSION_FAILED")
-                    if args.reading_edition:
-                        from tools.format_audit import audit
-                        checks = audit(db.parent, glyph_map=mapping, glyph_preserve=keep,
-                                       **{k: Path(v) for k, v in artifacts.items()})
-                        data["format_audit"] = checks
-                        if checks["status"] != "FORMAT_AUDIT_PASS":
-                            failures.append("FORMAT_AUDIT_REVIEW")
-                    data["status"] = "FORMAT_PARTIAL" if failures else "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
-                    data["artifacts"] = artifacts
-                    data["missing_formats"] = failures
-                save_report(report_path, data)
-            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError) as exc:
-                data = result("ASSEMBLY_ERROR", error_code=(
-                    str(exc) if str(exc).isupper() and len(str(exc)) < 80
-                    else type(exc).__name__
-                ), note="未标记整书完成；请检查本地章节队列和报告") 
-                save_report(report_path, data)
+            data = build_book(db, formats=set(args.format or ["epub"]), reading_edition=args.reading_edition,
+                              glyph_map=args.glyph_map, glyph_preserve=args.glyph_preserve,
+                              max_assets=args.max_assets)
     elif args.command == "queue":
         try:
             if args.queue_action == "init":

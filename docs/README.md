@@ -10,7 +10,7 @@
 | --- | --- |
 | [安装、登录与试导出](guide/quickstart.md) | 环境、首次登录、两章样本、缺图修复、输出目录 |
 | [目录、队列与逐章采集](guide/capture.md) | `catalog`、`queue`、断点恢复、TXT 备用通道 |
-| [合并成书与阅读版](guide/assemble.md) | `book assemble`、分级目录、多份正文、版式处理 |
+| [合并成书与阅读版](guide/assemble.md) | `make-book`、`book assemble`、分级目录、多份正文、版式处理 |
 | [离线核验](guide/verify-offline.md) | `format-audit`、`audit-coverage`、图文与注释保真、跨书回归 |
 | [在线核验](guide/verify-online.md) | `health-check`、`spot-check`、`reader-audit`、`source-audit`、`screen-*` |
 | [字图](guide/glyphs.md) | 确认生僻字图片、候选排序、铭文、跨书图库 |

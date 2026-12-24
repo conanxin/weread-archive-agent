@@ -33,6 +33,15 @@ STYLE_LINK = re.compile(r"<link\b[^>]*>", re.I | re.S)
 SOURCE_ATTRIBUTE = re.compile(r"(?<![\w:-])(?:src|(?:xlink:)?href)\s*=\s*(['\"])(.*?)\1", re.I | re.S)
 STYLESHEET_URL = re.compile(r"url\s*\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
 
+
+class ChapterProblem(ValueError):
+    """A saved chapter that cannot be used, with its queue number."""
+
+    def __init__(self, code: str, ordinal: int):
+        super().__init__(code)
+        self.ordinal = ordinal
+
+
 MIME_TYPES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -225,6 +234,45 @@ def _extract_chapter(item: dict, warnings: list[dict]) -> tuple[str, str, list[t
         return xhtml, css_text, assets
 
 
+def drop_spare_copies(media: list[tuple[str, str, Path, str]], chapters) -> tuple[list, dict]:
+    """Leave out pictures nothing refers to when the same bytes are already in the book.
+
+    Chapter packages carry every picture twice under different names. An unused
+    picture without an identical used one is kept: it may be a lost illustration.
+    """
+    markup = {ordinal: xhtml + css for ordinal, xhtml, css in chapters}
+
+    def used(name):
+        ordinal = int(name.split("/")[2])
+        return name.removeprefix("OEBPS/") in markup[ordinal]
+
+    sizes, digests, by_source = {}, {}, {}
+    for old, new, source, _mime in media:
+        by_source.setdefault(source, []).append((old, new))
+    for source, names in by_source.items():
+        with zipfile.ZipFile(source) as z:
+            sizes.update({new: z.getinfo(old).file_size for old, new in names})
+    wanted = {sizes[new] for _, new, _, mime in media if used(new) and mime.startswith("image/")}
+    spare_sizes = {sizes[new] for _, new, _, mime in media
+                   if not used(new) and mime.startswith("image/")} & wanted
+
+    def digest(old, new, source):
+        if new not in digests:
+            with zipfile.ZipFile(source) as z:
+                digests[new] = hashlib.sha256(z.read(old)).digest()
+        return digests[new]
+
+    present = {digest(old, new, source) for old, new, source, mime in media
+               if used(new) and mime.startswith("image/") and sizes[new] in spare_sizes}
+    kept, omitted = [], []
+    for row in media:
+        old, new, source, mime = row
+        spare = (mime.startswith("image/") and not used(new) and sizes[new] in spare_sizes
+                 and digest(old, new, source) in present)
+        (omitted if spare else kept).append(row)
+    return kept, {"count": len(omitted), "bytes": sum(sizes[row[1]] for row in omitted)}
+
+
 def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,str]],
                  toc: ReadingTOC | None = None) -> tuple[str,str,str]:
     title = _xml(cat["book"]["title"])
@@ -353,7 +401,10 @@ def assemble_book(
             coverage["unrecorded"].append(ordinal)
         elif len(record["bodies"]) > 1:
             from tools.chapter_bodies import verify_checkpoint
-            verify_checkpoint(item["file"], record)
+            try:
+                verify_checkpoint(item["file"], record)
+            except ET.ParseError as exc:
+                raise ChapterProblem("CHAPTER_MARKUP_INVALID", ordinal) from exc
             coverage["multi_body"].append({"ordinal": ordinal, "parts": record["bodies"]})
             for number, part in enumerate(record["bodies"], 1):
                 if not part.get("text") and part.get("images") and not part.get("note_characters"):
@@ -402,6 +453,7 @@ def assemble_book(
                 report["plate_layout"].append({"ordinal": ordinal, "images": plates})
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
+    media, report["duplicate_images_omitted"] = drop_spare_copies(media, chapter_data)
     if len(media) > max_total_assets:
         raise ValueError("ASSET_LIMIT_EXCEEDED")
     if toc:

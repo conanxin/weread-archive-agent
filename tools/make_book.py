@@ -1,0 +1,117 @@
+"""One command from finished chapters to a checked reading edition and a short answer."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from tools.preassembly_risk_audit import audit_book
+
+READY = "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
+KEYS = ("ordinal", "missing", "python", "install", "note", "file", "error_code", "pending", "running", "failed", "complete")
+PROBLEMS = {
+    "MARKDOWN_IMAGE_COUNT_MISMATCH": "Markdown 的图片数与 EPUB 不一致",
+    "MARKDOWN_UNRESOLVED_IMAGE": "Markdown 里有打不开的图片",
+    "CALIBRE_NOT_FOUND": "没有找到 Calibre，未生成 PDF",
+    "PDF_CONVERSION_FAILED": "Calibre 转换 PDF 失败",
+    "PDF_IMAGES_REVIEW": "PDF 的图片与 EPUB 不一致，需要复核",
+    "PDF_IMAGES_UNAVAILABLE": "缺少组件，PDF 图片没有核对",
+    "PDF_IMAGES_ERROR": "核对 PDF 图片时出错",
+    "FORMAT_AUDIT_REVIEW": "格式核对没有全部通过，见报告中的 format_audit",
+}
+
+
+def _plain(value: str) -> str:
+    return "".join(value.split()).strip("《》").casefold()
+
+
+def find_book(name: str, library: Path) -> dict:
+    """Accept a book folder or part of a title. Never guess between two books."""
+    folder = Path(name).expanduser()
+    if (folder / "chapters.sqlite").is_file():
+        return {"folder": folder.resolve()}
+    matches = []
+    for catalog in sorted(library.glob("*/catalog.json")):
+        if (catalog.parent / "chapters.sqlite").is_file():
+            title = str(json.loads(catalog.read_text(encoding="utf-8"))["book"]["title"])
+            if _plain(name) and _plain(name) in _plain(title):
+                matches.append({"title": title, "book_dir": str(catalog.parent)})
+    if len(matches) == 1:
+        return {"folder": Path(matches[0]["book_dir"])}
+    return {"status": "BOOK_AMBIGUOUS" if matches else "BOOK_NOT_FOUND", "matches": matches[:20],
+            "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
+
+
+def make_book(name: str, *, library: Path, build, pdf: bool = False, progress=lambda line: None) -> dict:
+    found = find_book(name, library)
+    folder = found.get("folder")
+    if folder is None:
+        return found
+    data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,
+                 formats={"epub", "md", "txt"} | ({"pdf"} if pdf else set()))
+    output = folder / "final" / "reading"
+    short = {"status": data["status"], "book_dir": str(folder), "book_title": data.get("book_title")}
+    if "artifacts" not in data:
+        return {**short, **{key: data[key] for key in KEYS if key in data}}
+    risks = audit_book(folder)
+    old_pdf = output / "book.pdf"
+    return {
+        **short,
+        "chapters": data["chapter_count"],
+        "files": {kind: {"path": path, "mb": round(Path(path).stat().st_size / 2**20, 1)}
+                  for kind, path in data["artifacts"].items()},
+        "format_audit": data["format_audit"]["status"],
+        "problems": data["missing_formats"],
+        "missing_source_images": data["missing_source_images"],
+        "plain_text_chapters": [n for n in range(1, data["chapter_count"] + 1) if
+                                (folder / "chapters" / f"{n:04d}.txt-fallback.partial.epub").is_file()],
+        "review_chapters": [{"ordinal": row["ordinal"], "risk_codes": row["risk_codes"]}
+                            for row in risks["risk_examples"]],
+        "review_chapters_count": risks["risk_chapters_count"],
+        "duplicate_images_omitted": data["duplicate_images_omitted"],
+        # A PDF from an earlier run does not follow the EPUB that was just rebuilt.
+        "older_pdf_kept": not pdf and old_pdf.is_file(),
+        "report": str(output / "book.report.json"),
+        "not_checked": "没有与网页版逐页对照",
+    }
+
+
+def _numbers(values) -> str:
+    values = [str(v) for v in values]
+    return "、".join(values[:12]) + (f" 等 {len(values)} 章" if len(values) > 12 else "")
+
+
+def summary(data: dict) -> str:
+    """The same result for a person reading the terminal."""
+    title = f"《{data['book_title']}》" if data.get("book_title") else ""
+    if "files" not in data:
+        lines = [f"没有生成{title}：{data['status']}"]
+        if data["status"] == "ASSEMBLY_NOT_READY":
+            lines.append(f"还有章节没采完：已完成 {data['complete']}，待采 {data['pending']}，"
+                         f"失败 {data['failed']}，进行中 {data['running']}")
+        if data.get("missing"):
+            lines.append("缺少：" + "、".join(data["missing"]))
+            lines += ["  " + step for step in data["install"]]
+        lines += [f"  {row['title']}　{row['book_dir']}" for row in data.get("matches", [])]
+        if data.get("ordinal"):
+            lines.append(f"出问题的是第 {data['ordinal']} 章")
+        lines += [str(data[key]) for key in ("error_code", "file", "note") if data.get(key)]
+        return "\n".join(lines)
+    good = data["status"] == READY
+    lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
+    lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
+    lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    lines += ["问题：" + PROBLEMS.get(code, code) for code in data["problems"]]
+    if data["missing_source_images"]:
+        lines.append("网站缺图（已放占位图）：第 " + _numbers(r["ordinal"] for r in data["missing_source_images"]) + " 章")
+    if data["plain_text_chapters"]:
+        lines.append("只有纯文字、没有原书版式：第 " + _numbers(data["plain_text_chapters"]) + " 章")
+    if data["review_chapters"]:
+        lines.append("建议翻看（字数偏少，或有大图没被正文引用）：第 "
+                     + _numbers(r["ordinal"] for r in data["review_chapters"]) + " 章")
+    spare = data["duplicate_images_omitted"]
+    if spare["count"]:
+        lines.append(f"省去重复图片：{spare['count']} 张，{spare['bytes'] / 2**20:.0f} MB")
+    if data["older_pdf_kept"]:
+        lines.append("注意：目录里的 PDF 是以前生成的，这次没有更新。需要时加 --pdf 重跑")
+    lines.append(f"未核对：{data['not_checked']}")
+    return "\n".join(lines)
