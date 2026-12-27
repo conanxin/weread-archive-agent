@@ -847,6 +847,8 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("book", help="书名（可以只写一部分），或这本书的目录")
     make.add_argument("--pdf", action="store_true", help="同时生成 PDF，开始前先检查所需组件")
     make.add_argument("--output-dir", type=Path, help="在指定目录直接生成阅读版")
+    make.add_argument("--cover-mode", choices=("auto", "fast", "deep"), default="auto",
+                      help="封面检索：自动分层、仅快速检索、强制深度比选")
     covers = make.add_mutually_exclusive_group()
     covers.add_argument("--cover", type=Path, help="本机 JPEG 或 PNG 封面")
     covers.add_argument("--offline-cover", action="store_true", help="只使用本机封面，不联网")
@@ -1086,7 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
         from tools.make_book import make_book, summary
         data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
                          destination=args.output_dir, cover=args.cover, no_cover=args.no_cover, refresh_cover=args.refresh_cover,
-                         find_cover=args.find_cover, offline_cover=args.offline_cover,
+                         find_cover=args.find_cover, offline_cover=args.offline_cover, cover_mode=args.cover_mode,
                          progress=lambda line: print(line, file=sys.stderr, flush=True))
         if not args.json:
             print(summary(data))

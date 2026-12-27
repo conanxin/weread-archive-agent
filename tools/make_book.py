@@ -43,7 +43,7 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, offline_cover=False, progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, offline_cover=False, cover_mode="auto", progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
@@ -67,7 +67,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
                  and re.fullmatch("[a-zA-Z0-9]{16,128}", metadata.get("reader_id", ""))
                  and not any((folder / n).exists() for n in ("cover.jpg", "cover.jpeg", "cover.png"))
                  and cached_edition(folder) is None)
-        if find_cover or first:
+        if find_cover or first or (cover_mode == "deep" and not offline_cover and not refresh_cover):
             progress("正在按书号核验封面，云阅读未命中时自动站外检索…")
             from tools.edition_cover import discover
             if not cover:
@@ -75,7 +75,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
                 cover = select(folder, metadata)
             if cover:
                 try:
-                    lookup = discover(folder, metadata, cover)
+                    lookup = discover(folder, metadata, cover, mode=cover_mode)
                     cover = select(folder, metadata)
                     if lookup["status"] == "EDITION_CACHED" or any(
                             row.get("detail") and row.get("width")

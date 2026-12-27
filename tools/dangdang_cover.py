@@ -73,7 +73,7 @@ def gallery(page, raw, info, *, evidence=None):
         r"https://img\w*\.ddimg\.cn/\d+/\d+/" + re.escape(sku) + r"-\d+_u_\d+\.jpg", u)))[:6]
 
 
-def scan_gallery(search, raw, info, ref, get):
+def scan_gallery(search, raw, info, ref, get, pool=None):
     report = dict(site="product.dangdang.com", status="NO_VERIFIED_GALLERY", images=[])
     for url in list(dict.fromkeys(products(raw, info["title"])))[:2]:
         try:
@@ -91,7 +91,7 @@ def scan_gallery(search, raw, info, ref, get):
         if not links:
             continue
         report.update(status="NO_CLEAN_GAIN", product=page)
-        return inspect_images(report, links, page, ref, get)
+        return inspect_images(report, links, page, ref, get, pool)
     return report, None
 
 
@@ -144,15 +144,17 @@ def product_page(url, search, get):
         raise ValueError("PRODUCT_BROWSER_UNAVAILABLE") from exc
 
 
-def inspect_images(report, links, page, ref, get):
+def inspect_images(report, links, page, ref, get, pool=None):
     try:
         import cv2
     except ImportError:
         return dict(report, status="CROP_NEEDS_OPENCV"), None
     best = None
-    for image in links:
+    # Only the coordinator passes its pool. Preserve gallery order and all checks.
+    futures = [pool.submit(get, image, page) for image in links] if pool else []
+    for i, image in enumerate(links):
         try:
-            _, data = get(image, page)
+            _, data = futures[i].result() if futures else get(image, page)
             metrics, crop = extract(ref, data)
         except (OSError, ValueError, SyntaxError, cv2.error):
             metrics, crop = {"status": "IMAGE_UNAVAILABLE"}, None

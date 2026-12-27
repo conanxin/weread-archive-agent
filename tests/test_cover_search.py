@@ -163,3 +163,78 @@ class ColdStart(TestCase):
             result = discover(self.root, {}, self.ref, get=get, search=lambda _: self.fail())
         self.assertEqual(result["selected"]["via"], "main_title")
         self.assertTrue(result["selected"]["detail"].endswith("2.html"))
+
+    def test_fast_skips_external_deep_expands(self):
+        with patch("tools.edition_cover.edition", return_value=self.info):
+            row = discover(self.root, {}, self.ref, get=self.get, mode="fast",
+                           search=lambda _: self.fail("unexpected external search"))
+            self.assertFalse(row["routing"]["expanded"])
+            row = discover(self.root, {}, self.ref, get=self.get, mode="deep",
+                           search=lambda _: [CLOUD+"1900000002.html"])
+            self.assertTrue(row["routing"]["expanded"])
+            self.assertEqual(row["selected"]["via"], "external_search")
+
+    def test_history_is_shared_by_press_or_category(self):
+        from tools.cover_routing import Routing
+        folder = self.root / "book"
+        route = Routing(folder, self.info, True)
+        self.assertGreater(route.score("cloud"), route.score("jd"))
+        route.record([dict(channel="jd", status="MATCH", seconds=.1)] * 10)
+        for changes in [dict(title="合集"), dict(publisher="Other")]:
+            route = Routing(folder, dict(self.info, **changes), True)
+            self.assertGreater(route.score("jd"), route.score("cloud"))
+        self.assertFalse(Routing(folder, dict(self.info, title="合集", publisher="Other"), True).stats)
+
+    def test_cooldown_recovery(self):
+        from tools import cover_routing as r
+        with patch.dict(r._failures, {}, clear=True), patch.object(r.time, "monotonic", return_value=10) as now:
+            for status in ["ReadTimeout", "ReadTimeout", "NO_MATCH", "ReadTimeout", "ReadTimeout"]:
+                r.observe("jd", status)
+                self.assertFalse(r.paused("jd"))
+            r.observe("jd", "SEARCH_UNAVAILABLE")
+            self.assertTrue(r.paused("jd"))
+            now.return_value = 311
+            self.assertFalse(r.paused("jd"))
+
+    def test_public_record_must_agree_for_indexed_gallery(self):
+        from tools import cover_channels
+        for number, press, year, ok in [
+            (self.info["isbn"], "", "2023", True),
+            ("9783161484100", "Press", "2023", False),
+            (self.info["isbn"], "Other", "2023", False),
+            (self.info["isbn"], "Press", "2024", False),
+        ]:
+            with patch.object(cover_channels, "reader_record", return_value=(number, press, year)):
+                self.assertEqual(cover_channels.reader_confirms({}, self.info, self.get), ok)
+
+    def test_verified_index_when_paper_requires_verification(self):
+        def get(url, referer=None):
+            if url.endswith("?key=" + self.info["isbn"]):
+                return url, b""
+            return self.get(url, referer)
+        with patch("tools.edition_cover.edition", return_value=self.info), patch(
+                "tools.dangdang_cover.scan_gallery", return_value=(
+                    dict(status="PRODUCT_VERIFICATION_REQUIRED"), None)), patch(
+                "tools.dangdang_cover.indexed_gallery", return_value=["a_o.jpg"]), patch(
+                "tools.cover_channels.reader_confirms", return_value=True), patch(
+                "tools.dangdang_cover.inspect_images", return_value=(
+                    dict(status="MATCH", width=200, height=300, site="search.dangdang.com"),
+                    image((200, 300)))) as inspect:
+            result = discover(self.root, {"formal_book_id":"1"}, self.ref, get=get)
+            self.assertEqual(result["status"], "EDITION_CACHED")
+            self.assertEqual(inspect.call_args.args[1], ["a_u.jpg"])
+
+    def test_retry_only_transient_search_errors_once(self):
+        from tools.edition_cover import read
+        from types import SimpleNamespace
+        url = "https://search.dangdang.com/?key=example"
+        for code, headers, retry in [(502, {}, True), (503, {"Retry-After":"60"}, False),
+                                     (405, {}, False), (429, {}, False)]:
+            error = OSError()
+            error.response = SimpleNamespace(status_code=code, headers=headers)
+            with patch("tools.edition_cover._request", side_effect=error) as request, patch(
+                    "time.sleep") as delay:
+                with self.assertRaises(OSError):
+                    read(url)
+                self.assertEqual(request.call_count, 2 if retry else 1)
+                self.assertEqual(delay.called, retry)

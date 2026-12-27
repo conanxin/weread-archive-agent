@@ -167,3 +167,13 @@ def serial_match(ref, data):
                 and delta.reshape(12, 16, 9, 16, 3).mean((1, 3, 4)).max() <= 13
                 and min(a.std(), b.std()) > 5
                 and np.corrcoef(a.flatten(), b.flatten())[0, 1] >= .97)
+
+
+def reader_confirms(book, info, get):
+    """Require an independent public record matching the local copyright ISBN."""
+    try:
+        number, press, year = reader_record(book, get)
+        return (number == info["isbn"] and bool(number) and year == info["year"]
+                and (not press or press == info["publisher"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

@@ -93,6 +93,20 @@ def edition(folder, book, public=None):
 
 
 def read(url, referer=None):
+    import time
+    try:
+        return _request(url, referer)
+    except OSError as exc:
+        response = getattr(exc, "response", None)
+        if (urlsplit(url).hostname != "search.dangdang.com"
+                or getattr(response, "status_code", None) not in (500, 502, 503, 504)
+                or "Retry-After" in response.headers):
+            raise
+        time.sleep(.5)
+        return _request(url, referer)
+
+
+def _request(url, referer=None):
     import requests
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
     if referer:
@@ -191,11 +205,17 @@ def compare(reference, candidate):
     return "MATCH" if sum(error)/3 <= 10 else "ARTWORK_REVIEW"
 
 
-def discover(folder, book, reference, pages=(), get=read, *, index="", render=False, search=None):
+def discover(folder, book, reference, pages=(), get=read, *, index="", render=False, search=None, mode="auto"):
     from tools import dangdang_cover as dd
     from bs4 import BeautifulSoup
     from concurrent.futures import ThreadPoolExecutor
     from tools import cover_channels as channels
+    from tools.cover_routing import Routing, paused, observe
+    from functools import partial
+    from time import perf_counter
+    if mode not in ("auto", "fast", "deep"):
+        raise ValueError("INVALID_COVER_MODE")
+    started = perf_counter()
     identity = "copyright"
     try:
         info = edition(folder, book)
@@ -238,7 +258,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         short_query = ("https://search.dangdang.com/?key=" + quote(main_title.encode("gb18030"))
                        + "&category_path=98.00.00.00.00.00")
 
-    def probe(url, pending=None):
+    def probe(url, pending=None, images=None):
         row = dict(site=urlsplit(url).hostname)
         try:
             if row["site"] == "book.douban.com" and get is read:
@@ -253,10 +273,24 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                         if originals:
                             record = dict(site="search.dangdang.com", via="isbn_gallery",
                                           verified_by=provider, images=[], status="NO_CLEAN_GAIN")
-                            checked, crop = dd.inspect_images(record, originals, page, ref, get)
+                            checked, crop = dd.inspect_images(record, originals, page, ref, get, images)
                             if crop:
                                 return checked, crop
-                    return dd.scan_gallery(page, raw, info, ref, get)
+                    result = dd.scan_gallery(page, raw, info, ref, get, images)
+                    if (identity == "copyright" and book.get("formal_book_id")
+                            and result[0]["status"] == "PRODUCT_VERIFICATION_REQUIRED"):
+                        originals = dd.indexed_gallery(page, raw, info)
+                        if originals and channels.reader_confirms(book, info, get):
+                            # Use the product gallery size, not the differently compressed original.
+                            originals = [u.replace("_o.jpg", "_u.jpg") for u in originals]
+                            record = dict(site="search.dangdang.com", via="isbn_gallery",
+                                          verified_by="weread.qq.com", images=[], status="NO_CLEAN_GAIN",
+                                          product_status=result[0]["status"])
+                            checked, crop = dd.inspect_images(record, originals, page, ref, get, images)
+                            if crop:
+                                return checked, crop
+                            result[0]["indexed_status"] = checked["status"]
+                    return result
                 except ImportError:
                     return dict(row, status="CROP_NEEDS_OPENCV"), None
             if row["site"] in ("search.jd.com", "search.dangdang.com"):
@@ -323,62 +357,106 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, IndexError) as exc:
             return dict(row, status="CATALOG_UNAVAILABLE", error=type(exc).__name__), None
 
+    def journal():
+        row = dict(site="ncpssd.org", status="ISSUE_UNVERIFIED")
+        try:
+            url = channels.serial(info, get)
+            if url:
+                data = get(url)[1]
+                w, h = dimensions(data)
+                match = channels.serial_match(ref, data)
+                row.update(status="MATCH" if match else "ARTWORK_REVIEW",
+                           via="journal_issue", width=w, height=h, image=url)
+                return row, data
+        except (ImportError, OSError, ValueError, TypeError, SyntaxError) as exc:
+            row.update(status="ISSUE_UNAVAILABLE", error=type(exc).__name__)
+        return row, None
+
+    def outside():
+        row = dict(site="mcp.exa.ai")
+        try:
+            links = list(dd.cloud_links(" ".join(search(info))))[:4]
+            return dict(row, status="SEARCH_COMPLETE", hits=len(links)), links
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+            return dict(row, status="SEARCH_UNAVAILABLE", error=type(exc).__name__), []
+
+    def short():
+        row, data = probe(short_query)
+        return dict(row, via="main_title"), data
+
+    route = Routing(folder, info, get is read)
+    jobs = []
+    for url in dict.fromkeys(queries):
+        key = {"book.douban.com": "douban", "search.jd.com": "jd",
+                "search.dangdang.com": "cloud"}.get(urlsplit(url).hostname,
+                                                      "hint" if url in hints else "custom")
+        if key == "jd" and get is read and mode != "deep" and paused(key):
+            results.append(dict(site="search.jd.com", status="CHANNEL_PAUSED"))
+            continue
+        jobs.append((key, partial(probe, url)))
+    if get is read and number and info["publisher"] == "清华大学出版社":
+        jobs.append(("publisher", partial(catalog_probe, ("www.tup.tsinghua.edu.cn", channels.tsinghua))))
+    if not number and route.kind == "serial":
+        jobs.append(("serial", journal))
+    if number and short_query and get is read:
+        jobs.append(("main_title", short))
     with ThreadPoolExecutor(3) as pool:
-        collect(pool.map(probe, dict.fromkeys(queries)))
-        if get is read and number and info["publisher"] == "清华大学出版社":
-            collect([catalog_probe(("www.tup.tsinghua.edu.cn", channels.tsinghua))])
-        if not number and not best:
-            issue = dict(site="ncpssd.org", status="ISSUE_UNVERIFIED")
-            try:
-                url = channels.serial(info, get)
-                if url:
-                    data = get(url)[1]
-                    w, h = dimensions(data)
-                    match = channels.serial_match(ref, data)
-                    issue.update(status="MATCH" if match else "ARTWORK_REVIEW",
-                                 via="journal_issue", width=w, height=h, image=url)
-                    collect([(issue, data)])
-                else:
-                    results.append(issue)
-            except (ImportError, OSError, ValueError, TypeError, SyntaxError) as exc:
-                results.append(dict(issue, status="ISSUE_UNAVAILABLE", error=type(exc).__name__))
-        if not best and number and short_query and not any(r.get("detail") for r in results):
-            candidate, data = probe(short_query)
-            candidate["via"] = "main_title"
-            collect([(candidate, data)])
-        if not best and number:
-            pending = None
-            if get is read:
-                pending = pool.submit(get, paper)
-                collect(pool.map(catalog_probe, [("books.google.com", channels.google),
-                                                 ("libris.kb.se", channels.libris)]))
-            if not best:
-                collect([probe(paper, pending)])
-        if number and not best and not any(r.get("detail") and r.get("width") for r in results):
-            # Keep network activity injectable in offline regression tests.
+        collect(f.result() for f in route.submit(pool, jobs))
+        if get is not read and not best and number and short_query and not any(r.get("detail") for r in results):
+            collect([short()])
+        fast_seconds = perf_counter() - started
+        expanded = bool(number and (mode == "deep" or (mode == "auto" and not best)))
+        if expanded:
             if search is None and get is read:
                 from tools.cover_search import external
                 search = external
-            pages_found = []
-            if search:
-                try:
-                    pages_found = list(dd.cloud_links(" ".join(search(info))))[:4]
-                    results.append(dict(site="mcp.exa.ai", status="SEARCH_COMPLETE", hits=len(pages_found)))
-                except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
-                    results.append(dict(site="mcp.exa.ai", status="SEARCH_UNAVAILABLE", error=type(exc).__name__))
-            sources = {url: "external_search" for url in pages_found}
+            jobs = []
+            if get is read:
+                jobs.extend([("google", partial(catalog_probe, ("books.google.com", channels.google))),
+                             ("libris", partial(catalog_probe, ("libris.kb.se", channels.libris)))])
+            need_links = mode == "deep" or not any(r.get("detail") and r.get("width") for r in results)
+            if search and need_links and get is read and mode != "deep" and paused("external"):
+                results.append(dict(site="mcp.exa.ai", status="CHANNEL_PAUSED"))
+                search = None
+            if search and need_links:
+                jobs.append(("external", outside))
+            pending = pool.submit(get, paper) if get is read else None
+            futures = route.submit(pool, jobs)
+            for (key, _), task in zip(jobs, futures):
+                if key != "external":
+                    collect([task.result()])
+            if not best or mode == "deep":
+                # The gallery needs the ISBN confirmations just collected.
+                route.order.append("paper")
+                scan_start = perf_counter()
+                row, data = probe(paper, pending, pool if get is read else None)
+                row.update(channel="paper", seconds=round(perf_counter()-scan_start, 3))
+                collect([(row, data)])
+            sources = {}
+            if search and need_links:
+                row, links = futures[-1].result()
+                results.append(row)
+                sources.update(dict.fromkeys(links, "external_search"))
             for row in results:
                 if row.get("linked_ebook"):
                     sources.setdefault(row["linked_ebook"], "isbn_product")
-            for url, method in sources.items():
-                if url in queries:
-                    continue
-                row, data = probe(url)
-                row["via"] = method
-                collect([(row, data)])
-                if data and row.get("detail"):
-                    break
+            if mode == "deep" or (not best and need_links):
+                for url, method in sources.items():
+                    if url in queries:
+                        continue
+                    row, data = probe(url)
+                    row["via"] = method
+                    collect([(row, data)])
+                    if best and mode != "deep":
+                        break
+    if get is read:
+        for result in results:
+            if result.get("channel") in ("jd", "external"):
+                observe(result["channel"], result["status"])
+    route.record(results)
     report = dict(isbn=number, identity=identity, candidates=results, status="KEPT_CURRENT")
+    report["routing"] = dict(mode=mode, kind=route.kind, order=route.order, expanded=expanded,
+                             fast_seconds=round(fast_seconds, 3), seconds=round(perf_counter()-started, 3))
     if best and best[2].get("via") == "journal_issue":
         report["identity"] = "journal_year_issue"
     if not any(row.get("detail") and row.get("width") for row in results):
@@ -421,6 +499,7 @@ def main():
     parser.add_argument("--page", action="append", default=[], help="Additional public HTTPS book detail page")
     parser.add_argument("--search-results", type=Path, help="Public search result URLs or HTML")
     parser.add_argument("--render-search", action="store_true", help="Use a fresh headless browser for public cloud search")
+    parser.add_argument("--cover-mode", choices=["auto", "fast", "deep"], default="auto")
     args = parser.parse_args()
     folder = args.book_dir
     book = json.loads((folder/"catalog.json").read_bytes())["book"]
@@ -428,7 +507,7 @@ def main():
     if ref is None:
         parser.error("A verified reference cover is required. Run make-book --refresh-cover first.")
     try:
-        result = discover(folder, book, ref, args.page, render=args.render_search,
+        result = discover(folder, book, ref, args.page, mode=args.cover_mode, render=args.render_search,
                           index=args.search_results.read_text("utf-8") if args.search_results else "")
     except (ImportError, OSError, KeyError, ValueError) as exc:
         parser.error("Lookup unavailable: " + type(exc).__name__)
