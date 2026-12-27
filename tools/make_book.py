@@ -82,7 +82,9 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
                             for row in lookup["candidates"]):
                         stamp.write_bytes(signature.encode("ascii"))
                 except (ImportError, OSError, ValueError, KeyError) as exc:
-                    lookup = dict(status="LOOKUP_UNAVAILABLE", reason=type(exc).__name__)
+                    reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(
+                        "[A-Z_]+", str(exc)) else type(exc).__name__
+                    lookup = dict(status="LOOKUP_UNAVAILABLE", reason=reason)
             else:
                 lookup = dict(status="NO_REFERENCE")
     data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,

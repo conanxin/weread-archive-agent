@@ -149,3 +149,17 @@ class ColdStart(TestCase):
                 self.assertEqual(inspect.called, verified)
                 self.assertEqual(product.called, not verified)
                 self.assertEqual(result["status"] == "EDITION_CACHED", verified)
+
+    def test_main_title_fallback_requires_full_edition_proof(self):
+        def get(url, referer=None):
+            if "search.dangdang.com/?key=Example&" in url:
+                return url, (f'<a href="{CLOUD}1900000001.html">Example</a>'
+                             f'<a href="{CLOUD}1900000002.html">Example</a>').encode()
+            if url == "https://search.dangdang.com/?key=" + self.info["isbn"]:
+                self.fail("paper lookup after confirmed artwork")
+            return self.get(url, referer)
+        info = dict(self.info, title="Example：A long subtitle")
+        with patch("tools.edition_cover.edition", return_value=info):
+            result = discover(self.root, {}, self.ref, get=get, search=lambda _: self.fail())
+        self.assertEqual(result["selected"]["via"], "main_title")
+        self.assertTrue(result["selected"]["detail"].endswith("2.html"))

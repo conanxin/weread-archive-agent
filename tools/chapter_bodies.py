@@ -377,10 +377,24 @@ def part_evidence(fragment, *, repaired=False):
     return {"characters": len(text), "digest": _digest(text), **image_evidence(markup)}
 
 
+def legacy_image_markup(markup):
+    """Repair only redundant image attributes on a single saved body, in memory."""
+    if not re.search(r"<(?:img|image)\b[^>]*?\s([\w:-]+)\s*=[^>]*?\s\1\s*=", markup, re.I):
+        return markup, 0
+    counts = Counter()
+    scan = BodyScan(markup, collect=True)
+    if len(scan.parts) != 1:
+        return markup, 0
+    clean = _repair_tags(markup, scan, counts)
+    if counts["renamed_ids"]:
+        raise ValueError("BODY_UNSAFE_ATTRIBUTE")
+    return clean, counts["image_attributes"]
+
+
 def split_written(markup):
     """Return top-level body groups and reject hidden, repeated or reordered markers."""
     import xml.etree.ElementTree as ET
-    root = ET.fromstring(xml_entities(markup))
+    root = ET.fromstring(legacy_image_markup(xml_entities(markup))[0])
     body = root if root.tag == "body" else root.find("{*}body")
     if body is None:
         raise ValueError("BODY_STRUCTURE_INVALID")

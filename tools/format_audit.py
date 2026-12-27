@@ -15,7 +15,7 @@ from tools.audit_coverage import reconcile
 from tools.region_audit import RegionAudit, raw_note_match
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.cached_source_parity import local_member, visible_text as norm
-from tools.chapter_bodies import require_receipt, verify_checkpoint, verify_single_images
+from tools.chapter_bodies import legacy_image_markup, require_receipt, verify_checkpoint, verify_single_images
 from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
 from tools.image_refs import image_dimensions, is_image, reference
 from tools.plate_layout import audit_drawings, plate_plan, scroll_groups, scroll_indices
@@ -193,7 +193,7 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None, *
             stats["unverified_image_bindings"] += 1
         with ZipFile(path) as archive:
             [(name, markup)] = documents(archive)
-            markup = xml_entities(markup)
+            markup, _ = legacy_image_markup(xml_entities(markup))
             original = xml_body(markup)
             for div in original.iter("div"):
                 if div.get("class") == "newCopyRightTitleWrapper" and container_role(div) == "heading":

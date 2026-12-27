@@ -18,6 +18,33 @@ def isbn13(value):
     return value
 
 
+def names(value):
+    return re.sub(r"[\s、，/]+", "", value)
+
+
+def same_title(display, title):
+    # Only used in addition to independent exact ISBN and edition checks.
+    def key(value):
+        return re.sub(r"[\s：:（）()—]", "", value)
+    return bool(display) and (key(display) == key(title)
+                              or display.strip() == title.split("：")[0].strip())
+
+
+def douban_matches(block, info):
+    for br in block.select("br"):
+        br.replace_with("|")
+    fields = {}
+    for line in block.get_text().split("|"):
+        pair = re.split("[:：]", line.strip(), 1)
+        if len(pair) == 2:
+            fields[pair[0].strip()] = pair[1].strip()
+    author = re.sub(r"[(（][A-Za-z .'-]+[)）]$", "", fields.get("作者", ""))
+    return (names(author) == names(info["author"])
+            and names(fields.get("出版社", "")) == names(info["publisher"])
+            and fields.get("ISBN") == info["isbn"]
+            and re.match(r"^" + info["year"] + r"(?!\d)", fields.get("出版时间", "")) is not None)
+
+
 def edition(folder, book):
     from bs4 import BeautifulSoup
     catalog = json.loads((folder / "catalog.json").read_bytes())
@@ -31,10 +58,20 @@ def edition(folder, book):
             pair = re.split("[:：]", text, 1)
             if len(pair) == 2:
                 fields[pair[0].strip()] = pair[1].strip()
-        if (fields.get("书名") == book["title"] and fields.get("作者") == book["author"]
-                and fields.get("出版社") and re.match(r"^[12][0-9]{3}", fields.get("出版时间", ""))):
-            return dict(title=book["title"], author=book["author"], publisher=fields["出版社"],
+        if not fields.get("ISBN"):
+            raise ValueError("ISBN_MISSING")
+        if not fields.get("出版社"):
+            # A corporate brand is only a hint when its name explicitly names a press.
+            brand = re.fullmatch(r"(.+出版社)(?:有限责任公司|有限公司)?", fields.get("品牌方", ""))
+            if not brand:
+                raise ValueError("PUBLISHER_MISSING")
+            fields["出版社"] = brand[1]
+        if (fields.get("书名") == book["title"].strip()
+                and names(fields.get("作者", "")) == names(book["author"])
+                and re.match(r"^[12][0-9]{3}", fields.get("出版时间", ""))):
+            return dict(title=fields["书名"], author=fields["作者"], publisher=fields["出版社"],
                         isbn=isbn13(fields["ISBN"]), year=fields["出版时间"][:4])
+        raise ValueError("BIBLIOGRAPHY_CONFLICT")
     raise ValueError("EDITION_NOT_IDENTIFIED")
 
 
@@ -71,17 +108,17 @@ def metadata(url, raw, info):
     title, author, pub, number = (info[k] for k in ("title", "author", "publisher", "isbn"))
     image = None
     if host == "book.douban.com":
-        fields = re.sub(r"\s+", "", page.select_one("#info").get_text())
+        block = page.select_one("#info")
         tag = page.select_one("#mainpic a")
-        if (tag.get("title") == title and f"作者:{author}出版社:{pub}" in fields
-                and "ISBN:"+number in fields and "出版时间:"+info["year"] in fields):
+        if (block and tag and same_title(tag.get("title"), title)
+                and douban_matches(block, info)):
             image = tag["href"]
     elif host == "e.dangdang.com":
         fields = {"".join(x.stripped_strings).replace("：", ":") for x in page.select("li")}
         tag = page.select_one("img.book_wrappage_img")
-        if (tag and tag.get("alt") == title and "ISBN:"+number in fields
+        if (tag and same_title(tag.get("alt"), title) and "ISBN:"+number in fields
                 and any(f.startswith("出版时间:"+info["year"]) for f in fields)
-                and author in [x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")]
+                and names(author) == names("".join(x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")))
                 and pub in [x.get_text(strip=True) for x in page.select(".publish_value")]):
             image = tag["src"]
     elif host == "se.zhangyue.com":
@@ -164,6 +201,12 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
     queries.extend(hints)
     paper = f"https://search.dangdang.com/?key={number}"
 
+    main_title = info["title"].split("：")[0].strip()
+    short_query = ""
+    if main_title != info["title"] and len(main_title) >= 3:
+        short_query = ("https://search.dangdang.com/?key=" + quote(main_title.encode("gb18030"))
+                       + "&category_path=98.00.00.00.00.00")
+
     def probe(url):
         row = dict(site=urlsplit(url).hostname)
         try:
@@ -188,7 +231,8 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                 host, pattern = (("item.jd.com", r"/\d+\.html") if row["site"] == "search.jd.com"
                                  else ("e.dangdang.com", r"/touch/products/\d+\.html"))
                 links = [urljoin(page, a["href"]) for a in dom.select("a[href]") if
-                         info["title"] in a.get_text(strip=True) + a.get("title", "")]
+                         (main_title if url == short_query else info["title"])
+                         in a.get_text(strip=True) + a.get("title", "")]
                 if host == "e.dangdang.com":
                     links = list(dd.cloud_links(" ".join(links)))
                     if not links:
@@ -230,7 +274,12 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
 
     with ThreadPoolExecutor(3) as pool:
         collect(pool.map(probe, dict.fromkeys(queries)))
-        collect([probe(paper)])
+        if not best and short_query and not any(r.get("detail") for r in results):
+            candidate, data = probe(short_query)
+            candidate["via"] = "main_title"
+            collect([(candidate, data)])
+        if not best:
+            collect([probe(paper)])
         if not best and not any(r.get("detail") and r.get("width") for r in results):
             # Keep network activity injectable in offline regression tests.
             if search is None and get is read:

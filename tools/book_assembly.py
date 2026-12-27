@@ -438,6 +438,11 @@ def assemble_book(
         # Old checkpoints stay byte-identical. Normalize only the working XHTML.
         changes = {}
         text = xml_entities(text, changes)
+        from tools.chapter_bodies import legacy_image_markup
+        text, removed = legacy_image_markup(text)
+        if removed:
+            coverage.setdefault("markup_repairs", []).append(
+                dict(ordinal=ordinal, counts={"image_attributes": removed}))
         if changes:
             coverage.setdefault("entity_repairs", []).append(dict(ordinal=ordinal, **changes))
         try:

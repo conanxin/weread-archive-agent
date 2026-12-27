@@ -95,3 +95,38 @@ class EditionTests(TestCase):
             for changes in [{}, {"catalog_sha256": "bad"}, {"artifact_sha256": "bad"}, {"mode": "txt"}]:
                 receipt.write_text(json.dumps(dict(results=[dict(row, **changes)])), encoding="utf-8")
                 self.assertEqual(audit_book(root)["risk_chapters_count"], int(bool(changes)))
+
+    def test_douban_separate_fields_and_subtitle(self):
+        info = dict(self.info, title="Fixture：Volume", author="Ann Bob")
+        data = ('<div id="mainpic"><a title="Fixture" href="/art"></a></div>'
+                '<div id="info">作者:\nAnn / Bob<br>译者:Other<br>出版社:\nPress<br>'
+                '出品方:Label<br>出版时间:2020-01<br>ISBN:9780306406157</div>')
+        url = "https://book.douban.com/"
+        self.assertEqual(metadata(url, data, info), url+"art")
+        for part in ["Bob", "Press", "2020", info["isbn"], "Fixture"]:
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                metadata(url, data.replace(part, part+"9"), info)
+
+    def test_legacy_image_repetitions(self):
+        from tools.chapter_bodies import legacy_image_markup, split_written
+        good = '<html><body><p><img data-w="72" src="a" data-w="72"/></p></body></html>'
+        clean, count = legacy_image_markup(good)
+        self.assertEqual(count, 1)
+        self.assertEqual(clean, good.replace(' data-w="72"/>', '/>'))
+        self.assertEqual(split_written(clean), split_written(good))
+        with self.assertRaises(ValueError):
+            legacy_image_markup(good.replace('72', '73', 1))
+
+    def test_copyright_spacing_and_missing_number(self):
+        from tools.edition_cover import edition
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"catalog.json").write_text(json.dumps(dict(chapters=[
+                dict(title="版权页", selected_for_export=True)])))
+            h = "<body><p>作者：Ann，Bob</p><p>书名：Fixture</p><p>出版社：Press</p><p>出版时间：2020</p>"
+            with patch("tools.edition_cover._chapter_xhtml", return_value=h+"</body>"):
+                with self.assertRaisesRegex(ValueError, "ISBN_MISSING"):
+                    edition(root, self.info)
+            with patch("tools.edition_cover._chapter_xhtml", return_value=h+"<p>ISBN：9780306406157</p></body>"):
+                result = edition(root, dict(self.info, author="Ann Bob "))
+                self.assertEqual(result["isbn"], self.info["isbn"])
