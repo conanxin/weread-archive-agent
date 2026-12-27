@@ -134,7 +134,8 @@ def compare(reference, candidate):
     return "MATCH" if sum(error)/3 <= 10 else "ARTWORK_REVIEW"
 
 
-def discover(folder, book, reference, pages=(), get=read):
+def discover(folder, book, reference, pages=(), get=read, *, index="", render=False):
+    from tools import dangdang_cover as dd
     from bs4 import BeautifulSoup
     from concurrent.futures import ThreadPoolExecutor
     info = edition(folder, book)
@@ -146,11 +147,32 @@ def discover(folder, book, reference, pages=(), get=read):
                f"https://search.dangdang.com/?key={term}&category_path=98.00.00.00.00.00",
                *(p.replace("{isbn}", number) for p in pages)]
     results = []
+    if not index:
+        try:
+            with (folder / "dangdang-search.txt").open(encoding="utf-8") as source:
+                index = source.read(512000)
+        except (OSError, UnicodeError):
+            pass
+    hints = dd.candidates(folder, info, index)
+    if render and not hints:
+        try:
+            hints = dd.rendered_links(info["title"])
+            results.append(dict(site="e.dangdang.com", status="RENDERED_SEARCH", links=len(hints)))
+        except Exception as exc:
+            # Optional browser installation or domain failure must not block offline output.
+            results.append(dict(site="e.dangdang.com", status="RENDER_UNAVAILABLE", error=type(exc).__name__))
+    queries.extend(hints)
+    queries.append(f"https://search.dangdang.com/?key={number}")
 
     def probe(url):
         row = dict(site=urlsplit(url).hostname)
         try:
             page, raw = get(url)
+            if row["site"] == "search.dangdang.com" and url.endswith("?key=" + number):
+                try:
+                    return dd.scan_gallery(page, raw, info, ref, get)
+                except ImportError:
+                    return dict(row, status="CROP_NEEDS_OPENCV"), None
             if row["site"] in ("search.jd.com", "search.dangdang.com"):
                 if row["site"] == "search.dangdang.com":
                     raw = raw.decode("gb18030", "replace")
@@ -160,15 +182,24 @@ def discover(folder, book, reference, pages=(), get=read):
                 links = [urljoin(page, a["href"]) for a in dom.select("a[href]") if
                          info["title"] in a.get_text(strip=True) + a.get("title", "")]
                 if host == "e.dangdang.com":
-                    links.extend("https://e.dangdang.com/touch/products" + urlsplit(u).path
-                                 for u in list(links) if urlsplit(u).hostname == "product.dangdang.com"
-                                 and re.fullmatch(r"/19\d{8}\.html", urlsplit(u).path))
+                    links = list(dd.cloud_links(" ".join(links)))
+                    if not links:
+                        return dict(row, status="NO_VERIFIED_RESULT"), None
+                    checked = []
+                    for link in links[:4]:
+                        result, data = probe(link)
+                        checked.append(result)
+                        if data:
+                            return result, data
+                    return dict(row, status="EDITION_UNVERIFIED", checked=checked), None
                 link = next((u for u in links if urlsplit(u).netloc == host
                              and re.fullmatch(pattern, urlsplit(u).path)), None)
                 if not link:
                     return dict(row, status="NO_VERIFIED_RESULT"), None
                 page, raw = get(link)
             image = metadata(page, raw, info)
+            if urlsplit(page).hostname == "e.dangdang.com":
+                row["detail"] = page
             _, data = get(image, page)
             w, h = dimensions(data)
             return dict(row, width=w, height=h, status=compare(ref, data)), data
@@ -180,9 +211,13 @@ def discover(folder, book, reference, pages=(), get=read):
     with ThreadPoolExecutor(3) as pool:
         for row, data in pool.map(probe, dict.fromkeys(queries)):
             results.append(row)
+            if row.get("detail") and data:
+                dd.remember(folder, info, row["detail"])
             if row["status"] == "MATCH" and (not best or row["width"]*row["height"] > best[0]):
                 best = row["width"]*row["height"], data, row
     report = dict(isbn=number, candidates=results, status="KEPT_CURRENT")
+    if not any(row.get("detail") and row.get("width") for row in results):
+        report["cloud_search_query"] = f'site:e.dangdang.com/touch/products/ "{info["title"]}" {info["author"]}'
     if best:
         _, data, row = best
         digest = sha256(data).hexdigest()
@@ -190,12 +225,12 @@ def discover(folder, book, reference, pages=(), get=read):
         temp = dest.with_suffix(".tmp")
         temp.write_bytes(data)
         temp.replace(dest)
-        index = folder / "edition-cover.json"
+        manifest = folder / "edition-cover.json"
         record = dict(sha256=digest, catalog_sha256=sha256((folder/"catalog.json").read_bytes()).hexdigest(),
                       site=row["site"], isbn=number)
-        temp = index.with_suffix(".tmp")
+        temp = manifest.with_suffix(".tmp")
         temp.write_text(json.dumps(record), encoding="utf-8")
-        temp.replace(index)
+        temp.replace(manifest)
         report.update(status="EDITION_CACHED", selected=row, sha256=digest)
     return report
 
@@ -219,6 +254,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--book-dir", required=True, type=Path)
     parser.add_argument("--page", action="append", default=[], help="Additional public HTTPS book detail page")
+    parser.add_argument("--search-results", type=Path, help="Public search result URLs or HTML")
+    parser.add_argument("--render-search", action="store_true", help="Use a fresh headless browser for public cloud search")
     args = parser.parse_args()
     folder = args.book_dir
     book = json.loads((folder/"catalog.json").read_bytes())["book"]
@@ -226,7 +263,8 @@ def main():
     if ref is None:
         parser.error("A verified reference cover is required. Run make-book --refresh-cover first.")
     try:
-        result = discover(folder, book, ref, args.page)
+        result = discover(folder, book, ref, args.page, render=args.render_search,
+                          index=args.search_results.read_text("utf-8") if args.search_results else "")
     except (ImportError, OSError, KeyError, ValueError) as exc:
         parser.error("Lookup unavailable: " + type(exc).__name__)
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -156,3 +156,22 @@ python wereadlab.py source-audit --book-dir "$book" --checks 1:txt --live --json
 ```
 
 TXT 缺少“版权信息”四字标题时会标明 copyright_heading_only，仍保留原始差异状态。该结果不能单独解除预警。verified_copyright_estimates 记录得到解释的条目与核验时间，不能推断在线阅读器的视觉版式或平台字数计算方法。
+
+### 当当云阅读详情页定位与纸书商品图
+
+`--find-cover` 同时查电子书和纸书。电子书按书名搜索，当当纸书按 ISBN 搜索。已核验的云阅读详情页会缓存在当前书目录的 dangdang-detail.json。下次查询仍会再核对书号、书名、作者、出版社和年份。普通离线成书不发起这些请求。
+
+当当搜索有时只返回近似书名。可选用 Playwright 和已安装的 Chromium 或 Edge，在新建的无登录浏览器上下文中读取云阅读的公开搜索结果。
+
+```bash
+python -m tools.edition_cover --book-dir "$book" --render-search
+```
+
+站内漏收时，报告的 cloud_search_query 给出公开网页查询。具备网页搜索能力的代理可以把查询返回的网址逐行写入书目录的 dangdang-search.txt 后运行 --find-cover。也可以单独传入 UTF-8 的网址列表或搜索结果 HTML。命令行本身不调用第三方搜索引擎。程序只提取当当域名下的商品编号，最多取五个外部线索，统一转为移动详情页，不打开列表中的其他网址。缓存仅在校验成功后写入。
+
+```bash
+python -m tools.edition_cover --book-dir "$book" --search-results "$results"
+python wereadlab.py make-book "$book" --pdf --json
+```
+
+商品图处理另需 opencv-python-headless（已有带 SIFT 的 cv2 可直接使用）。先核实纸书详情页与商品编号，再从同商品图集中最多取六张。以现有封面定位特征点，估计透视变换，限制四角、内点覆盖范围和最短有效边长。候选像素只取自原商品图。检查局部差异、光照变化和边缘强度，平面图用 PNG 保存，不补画被遮挡的区域。原设计里的文字应保留。书腰、促销标识和过度锐化可能影响判定，交付前应抽看四角、书名和出版社标识。edge_ratio 是相对同尺寸双三次放大参考图的拉普拉斯方差比，不能当作分辨率或感知清晰度提升倍数。

@@ -66,3 +66,7 @@ When the user gives a reader URL and asks to capture the book, run these steps i
 ## Milestones
 
 P0 CLI / offline EPUB tests; P1 sample real-book acceptance and report quality; P2 resume/checkpoints and canvas fallback; P3 local UI/EXE and NAS sync; P4 deeper catalog/visual QA and reading research integration.
+
+## Optional public cover discovery
+
+When the user requests a larger same-edition cover, use the workflow in docs/guide/assemble.md. If cloud_search_query is returned and public search is available, run that title/author query and pass the returned URL list to tools.edition_cover via --search-results before final assembly. Keep search files under .local. Only verified candidates may replace the cached edition. Report when the retailer did not list a title or when external search was needed. Do not send private chapters, screenshots or credentials to a search provider.
