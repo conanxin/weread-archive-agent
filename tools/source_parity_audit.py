@@ -101,9 +101,11 @@ def compare_xhtml(source_xhtml: str, saved_xhtml: str) -> dict:
             break
         suffix += 1
     match = src == dest
+    title_only = bool(src and dest == "版权信息" + src)
     return {
         "status": "SOURCE_TEXT_EXACT_AFTER_DEFINED_NORMALIZATION" if match
                   else "SOURCE_TEXT_DIFFERENCE_REVIEW_REQUIRED",
+        "copyright_heading_only": title_only,
         "source_bodies": metrics(BodyScan(source_xhtml).parts),
         "source_characters": len(src),
         "artifact_characters": len(dest),
@@ -238,6 +240,10 @@ def audit_live(
             "ordinal": ordinal,
             "mode": mode,
             "source_kind": "live_authenticated_same_upstream",
+            "artifact_sha256": sha,
+            "catalog_sha256": file_sha256(catalog_file),
+            "live_word_count": record.get("wordCount"),
+            "copyright_page": selected[ordinal-1].get("title") in ("版权信息", "版权页"),
             **data,
         })
     try:

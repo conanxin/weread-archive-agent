@@ -131,10 +131,14 @@ def cached(folder, book):
         pass
 
 def select(folder, book):
+    from tools.edition_cover import cached_edition
     paths = [folder / n for n in ("cover.jpg", "cover.jpeg", "cover.png")]
     previous = cached(folder, book)
     if previous:
         paths.append(previous[0])
+    external = cached_edition(folder)
+    if external:
+        paths.append(external)
     choices = [p for p in paths if p.is_file()]
     if len(choices) < 2:
         return next(iter(choices), None)

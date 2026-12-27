@@ -41,7 +41,7 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
@@ -53,6 +53,19 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
         if refresh_cover:
             lookup = refresh(folder, metadata)
         cover = select(folder, metadata)
+        if find_cover:
+            from tools.edition_cover import discover
+            if not cover:
+                refresh(folder, metadata)
+                cover = select(folder, metadata)
+            if cover:
+                try:
+                    lookup = discover(folder, metadata, cover)
+                    cover = select(folder, metadata)
+                except (ImportError, OSError, ValueError, KeyError) as exc:
+                    lookup = dict(status="LOOKUP_UNAVAILABLE", reason=type(exc).__name__)
+            else:
+                lookup = dict(status="NO_REFERENCE")
     data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,
                  destination=destination, cover_path=cover,
                  formats={"epub", "md", "txt"} | ({"pdf"} if pdf else set()))
@@ -89,6 +102,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
         "missing_source_images": data["missing_source_images"],
         "plain_text_chapters": [n for n in range(1, data["chapter_count"] + 1) if
                                 (folder / "chapters" / f"{n:04d}.txt-fallback.partial.epub").is_file()],
+        "verified_copyright_estimates": risks.get("verified_copyright_estimates", []),
         "review_chapters": [{"ordinal": row["ordinal"], "risk_codes": row["risk_codes"]}
                             for row in risks["risk_examples"]],
         "review_chapters_count": risks["risk_chapters_count"],
@@ -127,6 +141,10 @@ def summary(data: dict) -> str:
     lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
     lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    if data.get("verified_copyright_estimates"):
+        lines.append("版权页字数低于目录估算，已通过与本次缓存匹配的在线 EPUB 核验")
+    if data.get("cover_lookup", {}).get("status") in ("LOOKUP_UNAVAILABLE", "NO_REFERENCE", "KEPT_CURRENT"):
+        lines.append("没有取得通过同版核验的更大封面，保留现有结果")
     if data.get("cover_sha256"):
         lines.append("已加入封面，正文页码和插图单独核对")
     if data.get("cover_lookup", {}).get("status") == "COVER_UNAVAILABLE":

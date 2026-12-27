@@ -146,6 +146,14 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
             or len(selected) != contents["totals"]["selected_for_export"]):
         raise ValueError("CHAPTER_CATALOG_QUEUE_COVERAGE_MISMATCH")
     warnings = []
+    verified_estimates = []
+    try:
+        receipt = json.loads((book_dir / "final/copyright-parity.json").read_bytes())
+        evidence = receipt.get("results", []) if isinstance(receipt, dict) else []
+        if not isinstance(evidence, list):
+            evidence = []
+    except (OSError, ValueError):
+        evidence = []
     placeholders = []
     checked = 0
     incomplete = 0
@@ -169,6 +177,17 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
         checked += 1
         if count := missing_images(source):
             placeholders.append({"ordinal": ordinal, "images": count})
+        if (title in ("版权信息", "版权页") and "TEXT_BELOW_PROVIDER_ESTIMATE" in report["risk_codes"]
+                and any(isinstance(r, dict) and r.get("ordinal") == ordinal and r.get("mode") == "epub"
+                        and r.get("source_kind") == "live_authenticated_same_upstream"
+                        and r.get("artifact_sha256") == expected_sha and r.get("catalog_sha256") == pinned[0]
+                        and r.get("status") == "SOURCE_TEXT_EXACT_AFTER_DEFINED_NORMALIZATION"
+                        and r.get("exact") is True and r.get("source_characters", 0) == r.get("artifact_characters")
+                        and isinstance(r.get("source_characters"), int) and r["source_characters"] > 0
+                        for r in evidence)):
+            report["risk_codes"].remove("TEXT_BELOW_PROVIDER_ESTIMATE")
+            verified_estimates.append({"ordinal": ordinal, "estimated_words": report["estimated_words"],
+                                       "verified_at": receipt.get("timestamp_utc")})
         if report["risk_codes"]:
             warnings.append(report)
     counter = Counter(code for entry in warnings for code in entry["risk_codes"])
@@ -179,6 +198,7 @@ def audit_book(book_dir: Path, *, db_path: Path | None = None) -> dict:
         "chapters_selected": len(selected),
         "chapters_checked": checked,
         "chapters_not_complete": incomplete,
+        "verified_copyright_estimates": verified_estimates,
         "risk_chapters_count": len(warnings),
         "risk_codes": dict(sorted(counter.items())),
         "risk_examples": warnings[:30],

@@ -849,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--output-dir", type=Path, help="在指定目录直接生成阅读版")
     covers = make.add_mutually_exclusive_group()
     covers.add_argument("--cover", type=Path, help="本机 JPEG 或 PNG 封面")
+    covers.add_argument("--find-cover", action="store_true", help="通过公开书目查找更大同版封面")
     covers.add_argument("--refresh-cover", action="store_true", help="联网更新原书封面缓存")
     covers.add_argument("--no-cover", action="store_true", help="忽略书籍目录的封面")
     make.add_argument("--json", action="store_true")
@@ -1068,6 +1069,8 @@ def main(argv: list[str] | None = None) -> int:
                     out = selected_dir / "final" / "source_parity_audit.json"
                     out.parent.mkdir(parents=True, exist_ok=True)
                     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if any(r.get("mode") == "epub" and r.get("copyright_page") for r in report.get("results", [])):
+                        out.with_name("copyright-parity.json").write_bytes(out.read_bytes())
                     data = result(**report, report_file=str(out))
                 except (ValueError, RuntimeError, OSError, KeyError, TypeError, zipfile.BadZipFile) as exc:
                     code = str(exc) if str(exc) in {
@@ -1082,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
         from tools.make_book import make_book, summary
         data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
                          destination=args.output_dir, cover=args.cover, no_cover=args.no_cover, refresh_cover=args.refresh_cover,
+                         find_cover=args.find_cover,
                          progress=lambda line: print(line, file=sys.stderr, flush=True))
         if not args.json:
             print(summary(data))

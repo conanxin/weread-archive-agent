@@ -126,3 +126,33 @@ python wereadlab.py make-book "$book" --output-dir "D:\books\书名_作者" --js
 - PDF 先排正文，再插入一张等比封面。物理页数增加一页，逻辑页标为 Cover、1、2…，原页脚不变。只显示物理页序的阅读器会把正文第一页显示为第 2 页。格式核对中的 pages、drawings 仅统计正文，两种格式的封面摘要必须一致。
 - 只在第一次写入 EPUB 时写封面、封面页和 OPF 声明。原始图片字节保持不变。封面为阅读顺序第一项，正文编号、图片和注释统计均单独计算。封面图片摘要见 cover_sha256。无效图片或缺少 Pillow 时会报告失败，不覆盖原有 EPUB。
 - --output-dir 指向成品目录本身，使用固定文件名 book.epub、book.report.json 和 book/。每本书使用独立目录。重复运行会更新同名成品。同一本书不要从 Windows 和 WSL 同时构建。
+
+### 从公开书目选择同版大图
+
+平时成书保持离线。需要查找更大封面时，在执行成书的 Python 环境准备 Pillow、beautifulsoup4、requests。先有微信读书平面封面作为比对基准，再运行以下命令。
+
+```bash
+python wereadlab.py make-book "$book" --find-cover --pdf --json
+```
+
+该选项向豆瓣和京东查询 ISBN，向当当查询书名，不发送微信读书登录凭据和正文。检查前六个导出条目中的版权信息，核对 ISBN-13 校验位、书名、作者、出版社和可用的出版年。自动检索只尝试有限数量的公开条目，验证页、无匹配、缺少字段等情况保留已有封面。报告见 cover_lookup。
+
+若搜索结果未收录某本书，可将公开详情页传给独立命令。可重复使用 --page，适用于当当云阅读、掌阅、豆瓣、京东图书详情和含 Book 结构化数据的出版社页面。出版方页面可用 {isbn} 作为书号占位符，需 HTTPS、同站图片和完整书目信息。
+
+```bash
+python -m tools.edition_cover --book-dir "$book" --page "$detail_url"
+python wereadlab.py make-book "$book" --pdf --json
+```
+
+仅在宽和高均增加、长宽比相对差不超过 10%、48×72 缩略图 RGB 平均绝对差不超过 10 时接受。像素比较只作筛选，无法证明印刷原图或版式完全相同。候选图单独存储，按目录和文件摘要校验，不改动原图。需要固定封面时使用 --cover。 --refresh-cover 只刷新微信读书来源。
+
+### 版权页字数预警
+
+使用实际导出序号替换下面的 1。在线 EPUB 核验会比对目录、章节摘要与规范化正文。只有版权项、非空且完全一致的 EPUB 核验记录才可解释预估字数预警。结果保存在 final/copyright-parity.json，目录或章节变动后失效。其他正文、缺图等风险仍需处理。
+
+```bash
+python wereadlab.py source-audit --book-dir "$book" --checks 1:epub --live --json
+python wereadlab.py source-audit --book-dir "$book" --checks 1:txt --live --json
+```
+
+TXT 缺少“版权信息”四字标题时会标明 copyright_heading_only，仍保留原始差异状态。该结果不能单独解除预警。verified_copyright_estimates 记录得到解释的条目与核验时间，不能推断在线阅读器的视觉版式或平台字数计算方法。

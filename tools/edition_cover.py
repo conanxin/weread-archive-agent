@@ -1,0 +1,236 @@
+"""Opt-in public ISBN lookup. No reader credentials, no chapter uploads."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+from urllib.parse import urlsplit, urljoin, quote
+
+from tools.reader_cover import dimensions
+from tools.source_parity_audit import _chapter_xhtml
+
+
+def isbn13(value):
+    value = re.sub(r"[-\s]", "", value)
+    if not re.fullmatch(r"97[89][0-9]{10}", value) or sum(
+            int(x) * (1 if i % 2 == 0 else 3) for i, x in enumerate(value)) % 10:
+        raise ValueError("INVALID_ISBN")
+    return value
+
+
+def edition(folder, book):
+    from bs4 import BeautifulSoup
+    catalog = json.loads((folder / "catalog.json").read_bytes())
+    rows = [row for row in catalog["chapters"] if row["selected_for_export"]]
+    for number, row in enumerate(rows[:6], 1):
+        if row["title"] not in ("版权信息", "版权页"):
+            continue
+        html = _chapter_xhtml(folder / "chapters" / f"{number:04d}.epub")
+        fields = {}
+        for text in BeautifulSoup(html, "html.parser").body.stripped_strings:
+            pair = re.split("[:：]", text, 1)
+            if len(pair) == 2:
+                fields[pair[0].strip()] = pair[1].strip()
+        if (fields.get("书名") == book["title"] and fields.get("作者") == book["author"]
+                and fields.get("出版社") and re.match(r"^[12][0-9]{3}", fields.get("出版时间", ""))):
+            return dict(title=book["title"], author=book["author"], publisher=fields["出版社"],
+                        isbn=isbn13(fields["ISBN"]), year=fields["出版时间"][:4])
+    raise ValueError("EDITION_NOT_IDENTIFIED")
+
+
+def read(url, referer=None):
+    import requests
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+    if referer:
+        headers["Referer"] = referer
+    for _ in range(3):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username:
+            raise ValueError("INVALID_URL")
+        with requests.get(url, stream=True, headers=headers, timeout=9, allow_redirects=False) as r:
+            if r.is_redirect:
+                nxt = urljoin(url, r.headers["Location"])
+                if urlsplit(nxt).netloc != parts.netloc:
+                    raise ValueError("REDIRECT_OR_VERIFICATION")
+                url = nxt
+                continue
+            r.raise_for_status()
+            raw = bytearray()
+            for block in r.iter_content(65536):
+                raw.extend(block)
+                if len(raw) > 12 * 1024 * 1024:
+                    raise ValueError("TOO_LARGE")
+            return url, bytes(raw)
+    raise ValueError("TOO_MANY_REDIRECTS")
+
+
+def metadata(url, raw, info):
+    from bs4 import BeautifulSoup
+    page = BeautifulSoup(raw, "html.parser")
+    host = urlsplit(url).hostname
+    title, author, pub, number = (info[k] for k in ("title", "author", "publisher", "isbn"))
+    image = None
+    if host == "book.douban.com":
+        fields = re.sub(r"\s+", "", page.select_one("#info").get_text())
+        tag = page.select_one("#mainpic a")
+        if (tag.get("title") == title and f"作者:{author}出版社:{pub}" in fields
+                and "ISBN:"+number in fields and "出版时间:"+info["year"] in fields):
+            image = tag["href"]
+    elif host == "e.dangdang.com":
+        fields = {"".join(x.stripped_strings).replace("：", ":") for x in page.select("li")}
+        tag = page.select_one("img.book_wrappage_img")
+        if (tag and tag.get("alt") == title and "ISBN:"+number in fields
+                and any(f.startswith("出版时间:"+info["year"]) for f in fields)
+                and author in [x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")]
+                and pub in [x.get_text(strip=True) for x in page.select(".publish_value")]):
+            image = tag["src"]
+    elif host == "se.zhangyue.com":
+        fields = set(page.stripped_strings)
+        if (page.select_one(".book_name").get_text(strip=True).split("（")[0] == title
+                and {"作者："+author, "出版社："+pub, "ISBN："+number} <= fields):
+            image = page.select_one(".book_wraper img")["src"]
+    elif host == "item.jd.com":
+        fields = [x.get_text(strip=True) for x in page.select("#parameter2 li, .p-parameter li")]
+        if (title in page.select_one(".sku-name").get_text(strip=True)
+                and any(author in s for s in fields) and any(pub in s for s in fields)
+                and any(re.sub(r"\s", "", s) in ("ISBN："+number, "ISBN:"+number) for s in fields)
+                and any(info["year"] in s and "出版时间" in s for s in fields)):
+            image = page.select_one("#spec-img")["src"]
+    else:
+        for tag in page.select('script[type="application/ld+json"]'):
+            item = json.loads(tag.string or "{}")
+            if not isinstance(item, dict) or item.get("@type") != "Book":
+                continue
+            def name(key):
+                v = item.get(key)
+                return v.get("name") if isinstance(v, dict) else v
+            if (item.get("name") == title and name("author") == author and name("publisher") == pub
+                    and isbn13(item["isbn"]) == number and str(item["datePublished"]).startswith(info["year"])):
+                image = item["image"]
+                break
+    if not isinstance(image, str) or not image:
+        raise ValueError("EDITION_UNVERIFIED")
+    target = urljoin(url, image)
+    cdn = urlsplit(target).hostname or ""
+    if cdn != host and not cdn.endswith((".doubanio.com", ".ddimg.cn", ".zhangyue01.com", ".360buyimg.com")):
+        raise ValueError("UNKNOWN_IMAGE_HOST")
+    return target
+
+
+def compare(reference, candidate):
+    from PIL import Image, ImageChops, ImageStat
+    w, h = dimensions(candidate)
+    rw, rh = dimensions(reference)
+    if w <= rw or h <= rh:
+        return "NOT_LARGER"
+    if abs((w / h) / (rw / rh) - 1) > .10:
+        return "ASPECT_MISMATCH"
+
+    def sample(raw):
+        with Image.open(BytesIO(raw)) as im:
+            return im.convert("RGB").resize((48, 72))
+
+    error = ImageStat.Stat(ImageChops.difference(sample(reference), sample(candidate))).mean
+    return "MATCH" if sum(error)/3 <= 10 else "ARTWORK_REVIEW"
+
+
+def discover(folder, book, reference, pages=(), get=read):
+    from bs4 import BeautifulSoup
+    from concurrent.futures import ThreadPoolExecutor
+    info = edition(folder, book)
+    number = info["isbn"]
+    ref = reference.read_bytes()
+    term = quote(info["title"].encode("gb18030"))
+    queries = [f"https://book.douban.com/isbn/{number}/",
+               f"https://search.jd.com/Search?keyword={number}",
+               f"https://search.dangdang.com/?key={term}&category_path=98.00.00.00.00.00",
+               *(p.replace("{isbn}", number) for p in pages)]
+    results = []
+
+    def probe(url):
+        row = dict(site=urlsplit(url).hostname)
+        try:
+            page, raw = get(url)
+            if row["site"] in ("search.jd.com", "search.dangdang.com"):
+                if row["site"] == "search.dangdang.com":
+                    raw = raw.decode("gb18030", "replace")
+                dom = BeautifulSoup(raw, "html.parser")
+                host, pattern = (("item.jd.com", r"/\d+\.html") if row["site"] == "search.jd.com"
+                                 else ("e.dangdang.com", r"/touch/products/\d+\.html"))
+                links = [urljoin(page, a["href"]) for a in dom.select("a[href]") if
+                         info["title"] in a.get_text(strip=True) + a.get("title", "")]
+                if host == "e.dangdang.com":
+                    links.extend("https://e.dangdang.com/touch/products" + urlsplit(u).path
+                                 for u in list(links) if urlsplit(u).hostname == "product.dangdang.com"
+                                 and re.fullmatch(r"/19\d{8}\.html", urlsplit(u).path))
+                link = next((u for u in links if urlsplit(u).netloc == host
+                             and re.fullmatch(pattern, urlsplit(u).path)), None)
+                if not link:
+                    return dict(row, status="NO_VERIFIED_RESULT"), None
+                page, raw = get(link)
+            image = metadata(page, raw, info)
+            _, data = get(image, page)
+            w, h = dimensions(data)
+            return dict(row, width=w, height=h, status=compare(ref, data)), data
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, OverflowError) as exc:
+            return dict(row, status=str(exc) if isinstance(exc, ValueError)
+                        and re.fullmatch("[A-Z_]+", str(exc)) else type(exc).__name__), None
+
+    best = None
+    with ThreadPoolExecutor(3) as pool:
+        for row, data in pool.map(probe, dict.fromkeys(queries)):
+            results.append(row)
+            if row["status"] == "MATCH" and (not best or row["width"]*row["height"] > best[0]):
+                best = row["width"]*row["height"], data, row
+    report = dict(isbn=number, candidates=results, status="KEPT_CURRENT")
+    if best:
+        _, data, row = best
+        digest = sha256(data).hexdigest()
+        dest = folder / ("edition-" + digest + ".img")
+        temp = dest.with_suffix(".tmp")
+        temp.write_bytes(data)
+        temp.replace(dest)
+        index = folder / "edition-cover.json"
+        record = dict(sha256=digest, catalog_sha256=sha256((folder/"catalog.json").read_bytes()).hexdigest(),
+                      site=row["site"], isbn=number)
+        temp = index.with_suffix(".tmp")
+        temp.write_text(json.dumps(record), encoding="utf-8")
+        temp.replace(index)
+        report.update(status="EDITION_CACHED", selected=row, sha256=digest)
+    return report
+
+
+def cached_edition(folder):
+    try:
+        record = json.loads((folder/"edition-cover.json").read_bytes())
+        digest = record["sha256"]
+        if (re.fullmatch("[a-f0-9]{64}", digest) and
+                sha256((folder/"catalog.json").read_bytes()).hexdigest() == record["catalog_sha256"]):
+            image = folder / ("edition-" + digest + ".img")
+            if sha256(image.read_bytes()).hexdigest() == digest:
+                return image
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+
+
+def main():
+    import argparse
+    from tools.reader_cover import select
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--book-dir", required=True, type=Path)
+    parser.add_argument("--page", action="append", default=[], help="Additional public HTTPS book detail page")
+    args = parser.parse_args()
+    folder = args.book_dir
+    book = json.loads((folder/"catalog.json").read_bytes())["book"]
+    ref = select(folder, book)
+    if ref is None:
+        parser.error("A verified reference cover is required. Run make-book --refresh-cover first.")
+    try:
+        result = discover(folder, book, ref, args.page)
+    except (ImportError, OSError, KeyError, ValueError) as exc:
+        parser.error("Lookup unavailable: " + type(exc).__name__)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
