@@ -45,7 +45,7 @@ def douban_matches(block, info):
             and re.match(r"^" + info["year"] + r"(?!\d)", fields.get("出版时间", "")) is not None)
 
 
-def edition(folder, book, public=None):
+def edition(folder, book, public=None, resolve=None):
     from bs4 import BeautifulSoup
     catalog = json.loads((folder / "catalog.json").read_bytes())
     rows = [row for row in catalog["chapters"] if row["selected_for_export"]]
@@ -58,7 +58,24 @@ def edition(folder, book, public=None):
             pair = re.split("[:：]", text, 1)
             if len(pair) == 2:
                 fields[pair[0].strip()] = pair[1].strip()
+        local_match = (fields.get("书名") == book["title"].strip()
+                       and names(fields.get("作者", "")) == names(book["author"]))
+        series = re.fullmatch(r"(.+?)0*([1-9]\d*)：(.+)", book["title"])
+        alias = (series and fields.get("书名") == series[1] + "." + series[3]
+                 and fields.get("ISBN") and names(fields.get("作者", "")) == names(book["author"]))
+        if alias and not public:
+            raise ValueError("SERIES_CHECK_REQUIRED")
         if public:
+            if (alias and fields.get("出版社", "").endswith("出版集团") and public[0] == fields["ISBN"] and public[2]
+                    and fields.get("出版时间", "").startswith(public[2])
+                    and public[1] == fields.get("出版社", "").removesuffix("出版集团") + "出版社"):
+                return dict(title=book["title"], author=book["author"], isbn=isbn13(public[0]),
+                            year=public[2], publisher=public[1], source="series_public_isbn")
+            if (local_match and not public[0] and not fields.get("ISBN") and not fields.get("出版社")
+                    and re.fullmatch(r"\d{4}-\d\d-\d\d", fields.get("出品时间", ""))
+                    and public[2] == fields["出品时间"][:4]
+                    and "本书由微信读书出品并制作与发行" in html):
+                return dict(isbn="", hold="PLATFORM_ORIGINAL", year=public[2], source="reader_production")
             identifier, publisher, year = public
             for key, value in (("ISBN", identifier), ("出版社", publisher)):
                 if value and fields.get(key) and fields[key] != value:
@@ -72,6 +89,12 @@ def edition(folder, book, public=None):
         if not fields.get("出版社"):
             # A corporate brand is only a hint when its name explicitly names a press.
             brand = re.fullmatch(r"(.+出版社)(?:有限责任公司|有限公司)?", fields.get("品牌方", ""))
+            if (not brand and resolve and local_match and public and public[0] == fields.get("ISBN")
+                    and public[0] and public[2] and fields.get("出版时间", "").startswith(public[2])):
+                record = resolve(dict(title=book["title"], author=book["author"],
+                                      isbn=isbn13(public[0]), year=public[2]))
+                if record:
+                    return record
             if not brand:
                 raise ValueError("PUBLISHER_MISSING")
             fields["出版社"] = brand[1]
@@ -86,6 +109,12 @@ def edition(folder, book, public=None):
             return dict(title=fields["书名"], author=fields["作者"], publisher=fields["出版社"],
                         isbn=isbn13(fields["ISBN"]), year=fields["出版时间"][:4])
         raise ValueError("BIBLIOGRAPHY_CONFLICT")
+    quarter = re.fullmatch(r"(.+)（(\d{4})年第([1-4])季度合集）", book["title"])
+    if public and quarter and not public[0] and public[1] and quarter[2] == public[2]:
+        issues = [f"《{quarter[1]}》{quarter[2]}年{n}期" for n in range(3*int(quarter[3])-2, 3*int(quarter[3])+1)]
+        if [r["title"] for r in rows if r["title"].startswith("《" + quarter[1] + "》")] == issues:
+            return dict(isbn="", hold="QUARTER_COLLECTION", source="reader_quarter",
+                        publisher=public[1], year=public[2])
     if public and public[0] and public[1] and re.fullmatch(r"[12]\d{3}", public[2]):
         return dict(title=book["title"], author=book["author"], publisher=public[1],
                     isbn=isbn13(public[0]), year=public[2])
@@ -132,6 +161,12 @@ def _request(url, referer=None):
     raise ValueError("TOO_MANY_REDIRECTS")
 
 
+def cloud_author(value):
+    parts = re.split(r"[、,，\s]+", value.strip())
+    return "".join(re.sub(r"^[(（]([^()（）]{1,6})[)）]", r"[\1]", re.sub(
+        r"(?<=[\u4e00-\u9fff])(?:著|编)$", "", part)) for part in parts)
+
+
 def metadata(url, raw, info):
     from bs4 import BeautifulSoup
     page = BeautifulSoup(raw, "html.parser")
@@ -147,12 +182,16 @@ def metadata(url, raw, info):
     elif host == "e.dangdang.com":
         fields = {"".join(x.stripped_strings).replace("：", ":") for x in page.select("li")}
         tag = page.select_one("img.book_wrappage_img")
-        identity = (tag and same_title(tag.get("alt"), title) and "ISBN:"+number in fields
+        display = tag.get("alt", "") if tag else ""
+        extended = (len(title) >= 4 and not re.search("[：:]", title)
+                    and re.fullmatch(re.escape(title) + r"[:：].+", display)
+                    and not re.search(r"第.版|修订|增订|套装|合集|新版|全译|精装|典藏|再版", display))
+        identity = (tag and (same_title(display, title) or extended) and "ISBN:"+number in fields
                     if number else tag and tag.get("alt") == title and info.get("month")
                     and any(re.fullmatch("出版时间:" + info["month"] + r"(?:-\d{2})?", f) for f in fields))
         if (identity
                 and any(f.startswith("出版时间:"+info["year"]) for f in fields)
-                and names(author) == names("".join(x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")))
+                and cloud_author(author) == cloud_author(" ".join(x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")))
                 and pub in [x.get_text(strip=True) for x in page.select(".publish_value")]):
             image = tag["src"]
     elif host == "se.zhangyue.com":
@@ -216,15 +255,25 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
     if mode not in ("auto", "fast", "deep"):
         raise ValueError("INVALID_COVER_MODE")
     started = perf_counter()
+    from functools import lru_cache
+
+    @lru_cache(maxsize=2)
+    def bibliography(url):
+        return get(url)
+
     identity = "copyright"
     try:
         info = edition(folder, book)
     except ValueError as exc:
-        if str(exc) not in {"ISBN_MISSING", "PUBLISHER_MISSING", "EDITION_NOT_IDENTIFIED"} or not book.get("formal_book_id"):
+        if str(exc) not in {"SERIES_CHECK_REQUIRED", "ISBN_MISSING", "PUBLISHER_MISSING", "EDITION_NOT_IDENTIFIED"} or not book.get("formal_book_id"):
             raise
         public = channels.reader_record(book, get)
-        info = edition(folder, book, public)
+        info = edition(folder, book, public, lambda i: channels.confirm_press(i, bibliography))
         identity = "reader_record" if info["isbn"] else "title_author_press_month"
+    identity = info.get("source", identity)
+    if info.get("hold"):
+        return dict(status="KEPT_CURRENT", identity=identity, reason=info["hold"],
+                    isbn=info["isbn"], evidence=info, candidates=[])
     number = info["isbn"]
     ref = reference.read_bytes()
     term = quote(info["title"].encode("gb18030"))
@@ -258,7 +307,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         short_query = ("https://search.dangdang.com/?key=" + quote(main_title.encode("gb18030"))
                        + "&category_path=98.00.00.00.00.00")
 
-    def probe(url, pending=None, images=None):
+    def probe(url, pending=None, images=None, prepared=None):
         row = dict(site=urlsplit(url).hostname)
         try:
             if row["site"] == "book.douban.com" and get is read:
@@ -276,7 +325,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                             checked, crop = dd.inspect_images(record, originals, page, ref, get, images)
                             if crop:
                                 return checked, crop
-                    result = dd.scan_gallery(page, raw, info, ref, get, images)
+                    result = dd.scan_gallery(page, raw, info, ref, get, images, prepared)
                     if (identity == "copyright" and book.get("formal_book_id")
                             and result[0]["status"] == "PRODUCT_VERIFICATION_REQUIRED"):
                         originals = dd.indexed_gallery(page, raw, info)
@@ -345,7 +394,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         host, lookup = task
         row = dict(site=host)
         try:
-            verified, image = lookup(info, get)
+            verified, image = lookup(info, bibliography if lookup is channels.google else get)
             if not verified:
                 return dict(row, status="EDITION_UNVERIFIED"), None
             row["isbn_confirmed"] = True
@@ -420,8 +469,16 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                 search = None
             if search and need_links:
                 jobs.append(("external", outside))
-            pending = pool.submit(get, paper) if get is read else None
+            pending = pool.submit(bibliography, paper) if get is read else None
             futures = route.submit(pool, jobs)
+            # Share the same three slots. Never launch a configured interactive browser speculatively.
+            import os
+            prepared = None
+            if pending and not os.environ.get("WEREAD_DANGDANG_PROFILE"):
+                def prepare():
+                    page, raw = pending.result()
+                    return dd.prepare_gallery(page, raw, info, get)
+                prepared = pool.submit(prepare)
             for (key, _), task in zip(jobs, futures):
                 if key != "external":
                     collect([task.result()])
@@ -429,7 +486,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                 # The gallery needs the ISBN confirmations just collected.
                 route.order.append("paper")
                 scan_start = perf_counter()
-                row, data = probe(paper, pending, pool if get is read else None)
+                row, data = probe(paper, pending, pool if get is read else None, prepared)
                 row.update(channel="paper", seconds=round(perf_counter()-scan_start, 3))
                 collect([(row, data)])
             sources = {}

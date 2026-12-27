@@ -120,3 +120,41 @@ class Channels(TestCase):
                 return url, html.encode()
             self.assertTrue(ch.tsinghua(self.info, get)[0])
             self.assertFalse(ch.tsinghua(dict(self.info, year="2021"), get)[0])
+
+    def test_quarter_requires_three_correct_issues(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            book = dict(title="月刊（2022年第2季度合集）", author="编辑部")
+            for n in (6, 7):
+                rows = [dict(title=f"《月刊》2022年{i}期", selected_for_export=True) for i in (4, 5, n)]
+                (root/"catalog.json").write_text(json.dumps(dict(chapters=rows)))
+                if n == 6:
+                    self.assertEqual(edition(root, book, ("", "Press", "2022"))["hold"], "QUARTER_COLLECTION")
+                else:
+                    with self.assertRaises(ValueError):
+                        edition(root, book, ("", "Press", "2022"))
+
+    def test_series_needs_confirmed_isbn(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            book = dict(title="系列01：题名", author="作者")
+            row = dict(title="版权信息", selected_for_export=True)
+            (root/"catalog.json").write_text(json.dumps(dict(chapters=[row])))
+            html = ("<body><p>书名：系列.题名</p><p>作者：作者</p><p>出版社：示例出版集团</p>"
+                    "<p>出版时间：2020-03</p><p>ISBN：9780306406157</p></body>")
+            with patch("tools.edition_cover._chapter_xhtml", return_value=html):
+                self.assertEqual(edition(root, book, ("9780306406157", "示例出版社", "2020"))["title"], book["title"])
+                with self.assertRaises(ValueError):
+                    edition(root, book, ("9783161484100", "示例出版社", "2020"))
+
+    def test_cloud_names_and_subtitles_keep_edition_checks(self):
+        url = "https://e.dangdang.com/touch/products/1900000001.html"
+        info = dict(self.info, author="[美]甲乙 丙丁")
+        html = ('<meta charset="utf-8"><li>ISBN：9780306406157</li><li>出版时间：2020</li>'
+                '<div class="book_info"><div class="left_autor_block"><em>(美)甲乙著,丙丁编</em></div></div>'
+                '<span class="publish_value">Press</span>'
+                '<img class="book_wrappage_img" alt="Title:subtitle" src="/art.png">')
+        self.assertTrue(metadata(url, html.encode(), info).endswith("art.png"))
+        for a, b in [("subtitle", "修订版"), ("2020", "2021"), ("甲乙", "乙甲"), ("6157", "6175")]:
+            with self.assertRaises(ValueError):
+                metadata(url, html.replace(a, b).encode(), info)

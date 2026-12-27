@@ -177,3 +177,39 @@ def reader_confirms(book, info, get):
                 and (not press or press == info["publisher"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def confirm_press(info, get):
+    """A missing imprint needs agreement between the ISBN catalog and trade listing."""
+    from urllib.parse import urljoin
+    number = info["isbn"]
+    google_url = "https://books.google.com/books?vid=ISBN" + number + "&hl=en"
+    dom = BeautifulSoup(get(google_url)[1].decode("utf8"), "html.parser")
+    fields = {r[0].get_text(strip=True): r[1].get_text(" ", strip=True)
+              for row in dom.select("tr.metadata_row") if len(r := row.select("td")) == 2}
+    press, _, year = fields.get("Publisher", "").rpartition(", ")
+    if not (press and year == info["year"] and number in re.findall(
+            r"\b97[89]\d{10}\b", fields.get("ISBN", ""))):
+        return None
+    url = "https://search.dangdang.com/?key=" + number
+    page, raw = get(url)
+    if page != url:
+        return None
+    hits = []
+    for li in BeautifulSoup(raw.decode("gb18030", "replace"), "html.parser").select("#search_nature_rg li[id]"):
+        link = li.select_one("a.pic[href]")
+        sku = li["id"].removeprefix("p")
+        if not (link and re.fullmatch(r"\d{7,9}", sku) and
+                urljoin(url, link["href"]) == f"https://product.dangdang.com/{sku}.html"):
+            continue
+        line = li.select_one(".search_book_author")
+        if (line and "/" + year + "-" in line.get_text(strip=True)
+                and press in [a.get("title") for a in line.select('a[name="P_cbs"]')]):
+            hits.append((link.get("title", "").strip(), [a.get("title") for a in line.select('a[dd_name="单品作者"]')]))
+    if len(hits) != 1:
+        return None
+    author = info["author"].removesuffix("著")
+    if not (author and author in hits[0][1] and author == fields.get("Author")
+            and hits[0][0] == fields.get("Title") == info["title"]):
+        return dict(info, source="catalog_disagreement", press_hint=press, hold="CONTRIBUTOR_OR_TITLE_CONFLICT")
+    return dict(info, publisher=press, author=author, source="catalog_and_listing")

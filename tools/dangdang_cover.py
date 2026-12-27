@@ -73,7 +73,8 @@ def gallery(page, raw, info, *, evidence=None):
         r"https://img\w*\.ddimg\.cn/\d+/\d+/" + re.escape(sku) + r"-\d+_u_\d+\.jpg", u)))[:6]
 
 
-def scan_gallery(search, raw, info, ref, get, pool=None):
+def prepare_gallery(search, raw, info, get):
+    """Resolve product metadata while the other workers check bibliographies."""
     report = dict(site="product.dangdang.com", status="NO_VERIFIED_GALLERY", images=[])
     for url in list(dict.fromkeys(products(raw, info["title"])))[:2]:
         try:
@@ -88,10 +89,15 @@ def scan_gallery(search, raw, info, ref, get, pool=None):
             report["status"] = "PRODUCT_FETCH_FAILED"
             report["reason"] = type(exc).__name__
             continue
-        if not links:
-            continue
-        report.update(status="NO_CLEAN_GAIN", product=page)
-        return inspect_images(report, links, page, ref, get, pool)
+        if links:
+            return dict(report, status="NO_CLEAN_GAIN", product=page), links
+    return report, None
+
+
+def scan_gallery(search, raw, info, ref, get, pool=None, prepared=None):
+    report, links = prepared.result() if prepared else prepare_gallery(search, raw, info, get)
+    if links:
+        return inspect_images(report, links, report["product"], ref, get, pool)
     return report, None
 
 

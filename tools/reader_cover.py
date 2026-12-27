@@ -81,17 +81,22 @@ def refresh(folder, book, get=fetch):
         group = family(page.primary or "")
         if not group or not page.title.strip().startswith(book["title"] + " - "):
             raise ValueError("BOOK_MISMATCH")
-        best = None
-        for url in list(dict.fromkeys([page.primary] + page.links))[:32]:
-            if family(url) != group:
-                continue
+        from concurrent.futures import ThreadPoolExecutor
+
+        def variant(url):
             try:
                 data = get(url)
                 w, h = dimensions(data)
+                if min(w, h) >= 64:
+                    return w*h, data, w, h
             except (HTTPException, OSError, ValueError, SyntaxError):
-                continue
-            if min(w, h) >= 64 and (not best or w*h > best[0]):
-                best = w*h, data, w, h
+                pass
+            return None
+
+        urls = [u for u in list(dict.fromkeys([page.primary] + page.links))[:32] if family(u) == group]
+        # Use the same per-book limit as discovery. Preserve source order on ties.
+        with ThreadPoolExecutor(max_workers=3 if get is fetch else 1) as pool:
+            best = max(filter(None, pool.map(variant, urls)), key=lambda row: row[0], default=None)
         if not best:
             raise ValueError("NO_VALID_IMAGE")
         _, data, w, h = best
