@@ -1,4 +1,4 @@
-"""Opt-in public ISBN lookup. No reader credentials, no chapter uploads."""
+"""Public ISBN lookup. No reader credentials, no chapter uploads."""
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -162,7 +162,7 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
             # Optional browser installation or domain failure must not block offline output.
             results.append(dict(site="e.dangdang.com", status="RENDER_UNAVAILABLE", error=type(exc).__name__))
     queries.extend(hints)
-    queries.append(f"https://search.dangdang.com/?key={number}")
+    paper = f"https://search.dangdang.com/?key={number}"
 
     def probe(url):
         row = dict(site=urlsplit(url).hostname)
@@ -170,6 +170,14 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
             page, raw = get(url)
             if row["site"] == "search.dangdang.com" and url.endswith("?key=" + number):
                 try:
+                    if any(r.get("isbn_confirmed") for r in results):
+                        originals = dd.indexed_gallery(page, raw, info)
+                        if originals:
+                            record = dict(site="search.dangdang.com", via="isbn_gallery",
+                                          verified_by="book.douban.com", images=[], status="NO_CLEAN_GAIN")
+                            checked, crop = dd.inspect_images(record, originals, page, ref, get)
+                            if crop:
+                                return checked, crop
                     return dd.scan_gallery(page, raw, info, ref, get)
                 except ImportError:
                     return dict(row, status="CROP_NEEDS_OPENCV"), None
@@ -198,6 +206,8 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                     return dict(row, status="NO_VERIFIED_RESULT"), None
                 page, raw = get(link)
             image = metadata(page, raw, info)
+            if row["site"] == urlsplit(page).hostname == "book.douban.com":
+                row["isbn_confirmed"] = True
             if urlsplit(page).hostname == "e.dangdang.com":
                 row["detail"] = page
             _, data = get(image, page)
@@ -220,7 +230,8 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
 
     with ThreadPoolExecutor(3) as pool:
         collect(pool.map(probe, dict.fromkeys(queries)))
-        if not any(r.get("detail") and r.get("width") for r in results):
+        collect([probe(paper)])
+        if not best and not any(r.get("detail") and r.get("width") for r in results):
             # Keep network activity injectable in offline regression tests.
             if search is None and get is read:
                 from tools.cover_search import external

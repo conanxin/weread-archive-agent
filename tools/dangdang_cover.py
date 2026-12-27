@@ -91,23 +91,7 @@ def scan_gallery(search, raw, info, ref, get):
         if not links:
             continue
         report.update(status="NO_CLEAN_GAIN", product=page)
-        try:
-            import cv2
-        except ImportError:
-            return dict(report, status="CROP_NEEDS_OPENCV"), None
-        best = None
-        for image in links:
-            try:
-                _, data = get(image, page)
-                metrics, crop = extract(ref, data)
-            except (OSError, ValueError, SyntaxError, cv2.error):
-                metrics, crop = {"status": "IMAGE_UNAVAILABLE"}, None
-            report["images"].append(metrics)
-            if crop and (not best or metrics["width"] > report["width"]):
-                best = crop
-                report.update(status="MATCH", width=metrics["width"], height=metrics["height"],
-                              selected_index=len(report["images"])-1, method="perspective")
-        return report, best
+        return inspect_images(report, links, page, ref, get)
     return report, None
 
 
@@ -158,3 +142,58 @@ def product_page(url, search, get):
         raise ValueError("PRODUCT_VERIFICATION_REQUIRED") from exc
     except Error as exc:
         raise ValueError("PRODUCT_BROWSER_UNAVAILABLE") from exc
+
+
+def inspect_images(report, links, page, ref, get):
+    try:
+        import cv2
+    except ImportError:
+        return dict(report, status="CROP_NEEDS_OPENCV"), None
+    best = None
+    for image in links:
+        try:
+            _, data = get(image, page)
+            metrics, crop = extract(ref, data)
+        except (OSError, ValueError, SyntaxError, cv2.error):
+            metrics, crop = {"status": "IMAGE_UNAVAILABLE"}, None
+        report["images"].append(metrics)
+        if crop and (not best or metrics["width"] > report["width"]):
+            best = crop
+            report.update(status="MATCH", width=metrics["width"], height=metrics["height"],
+                          selected_index=len(report["images"])-1, method="perspective")
+    return report, best
+
+
+def indexed_gallery(search, raw, info):
+    """Use only a unique first-party listing from the exact ISBN search."""
+    from bs4 import BeautifulSoup
+    if search != "https://search.dangdang.com/?key=" + info["isbn"]:
+        return []
+    dom = BeautifulSoup(raw.decode("gb18030", "replace"), "html.parser")
+    roots = set()
+    for item in dom.select("#search_nature_rg li[id]"):
+        sku = item["id"].removeprefix("p")
+        if not re.fullmatch(r"\d{7,9}", sku):
+            continue
+        link = item.select_one("a.pic[href]")
+        img = item.select_one("a.pic img")
+        fields = item.select_one(".search_book_author")
+        if not (link and img and fields):
+            continue
+        title = link.get("title", "").strip()
+        if (urljoin(search, link["href"]) != f"https://product.dangdang.com/{sku}.html"
+                or not re.match(re.escape(info["title"]) + r"($|\s|（|\()", title)
+                or any(i != info["isbn"] for i in re.findall(r"97[89]\d{10}", title))
+                or not any(a.get("title", "").split(" ")[0] == info["author"]
+                           for a in fields.select('a[dd_name="单品作者"]'))
+                or info["publisher"] not in [a.get("title") for a in fields.select('a[name="P_cbs"]')]
+                or "/" + info["year"] + "-" not in fields.get_text(strip=True)):
+            continue
+        url = urljoin(search, img.get("data-original") or img.get("src", ""))
+        match = re.fullmatch(r"(https://img\w*\.ddimg\.cn/\d+/\d+/" + sku + r")-1_b_\d+\.jpg", url)
+        if match:
+            roots.add(match[1])
+    if len(roots) != 1:
+        return []
+    root = roots.pop()
+    return [f"{root}-{i}_o.jpg" for i in range(1, 7)]

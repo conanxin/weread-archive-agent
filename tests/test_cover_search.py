@@ -109,3 +109,43 @@ class ColdStart(TestCase):
             for _ in range(2):
                 make_book(str(self.root), library=self.root, build=lambda *a, **kw: {"status":"STOP"})
             self.assertEqual(call.call_count, 2)
+
+    listing = """<ul id="search_nature_rg"><li id="p12345678">
+    <a class="pic" title="Example（Set）" href="//product.dangdang.com/12345678.html">
+    <img data-original="//img3m2.ddimg.cn/12/34/12345678-1_b_2.jpg"></a>
+    <p class="search_book_author"><a dd_name="单品作者" title="Author 著"></a>
+    /2023-01-01/<a name="P_cbs" title="Press"></a></p></li></ul>"""
+
+    def test_index_requires_unique_aligned_sku_and_edition(self):
+        from tools.dangdang_cover import indexed_gallery
+        page = "https://search.dangdang.com/?key=" + self.info["isbn"]
+        def urls(html, url=page):
+            return indexed_gallery(url, html.encode("gb18030"), self.info)
+        self.assertEqual(urls(self.listing)[4], "https://img3m2.ddimg.cn/12/34/12345678-5_o.jpg")
+        self.assertFalse(urls(self.listing, page+"0"))
+        self.assertFalse(urls(self.listing+self.listing.replace("12345678", "87654321")))
+        for wrong in ("ExampleX", "Example 9783161484100"):
+            self.assertFalse(urls(self.listing.replace("Example", wrong)))
+        for part in ("Author", "Press", "2023", "ddimg.cn", "12345678-1"):
+            with self.subTest(part=part):
+                self.assertFalse(urls(self.listing.replace(part, "invalid")))
+
+    def test_independent_isbn_proof_required_even_when_art_matches(self):
+        def get(url, ref=None):
+            if url.endswith(self.info["isbn"]):
+                return url, self.listing.encode("gb18030")
+            if "book.douban.com" in url:
+                return url, b"metadata"
+            raise OSError()
+        for verified in (False, True):
+            with patch("tools.edition_cover.edition", return_value=self.info), patch(
+                    "tools.edition_cover.metadata", side_effect=None if verified else ValueError(),
+                    return_value="https://example.invalid/cover"), patch(
+                    "tools.dangdang_cover.inspect_images", return_value=(
+                        dict(status="MATCH", site="search.dangdang.com", width=200, height=300),
+                        image((200, 300)))) as inspect, patch(
+                    "tools.dangdang_cover.product_page", side_effect=OSError()) as product:
+                result = discover(self.root, {}, self.ref, get=get, search=lambda _: [])
+                self.assertEqual(inspect.called, verified)
+                self.assertEqual(product.called, not verified)
+                self.assertEqual(result["status"] == "EDITION_CACHED", verified)
