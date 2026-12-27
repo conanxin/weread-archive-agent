@@ -45,7 +45,7 @@ def douban_matches(block, info):
             and re.match(r"^" + info["year"] + r"(?!\d)", fields.get("出版时间", "")) is not None)
 
 
-def edition(folder, book):
+def edition(folder, book, public=None):
     from bs4 import BeautifulSoup
     catalog = json.loads((folder / "catalog.json").read_bytes())
     rows = [row for row in catalog["chapters"] if row["selected_for_export"]]
@@ -58,7 +58,16 @@ def edition(folder, book):
             pair = re.split("[:：]", text, 1)
             if len(pair) == 2:
                 fields[pair[0].strip()] = pair[1].strip()
-        if not fields.get("ISBN"):
+        if public:
+            identifier, publisher, year = public
+            for key, value in (("ISBN", identifier), ("出版社", publisher)):
+                if value and fields.get(key) and fields[key] != value:
+                    raise ValueError("BIBLIOGRAPHY_CONFLICT")
+                if value:
+                    fields[key] = value
+            if year and fields.get("出版时间") and not fields["出版时间"].startswith(year):
+                raise ValueError("BIBLIOGRAPHY_CONFLICT")
+        if not fields.get("ISBN") and not public:
             raise ValueError("ISBN_MISSING")
         if not fields.get("出版社"):
             # A corporate brand is only a hint when its name explicitly names a press.
@@ -69,9 +78,17 @@ def edition(folder, book):
         if (fields.get("书名") == book["title"].strip()
                 and names(fields.get("作者", "")) == names(book["author"])
                 and re.match(r"^[12][0-9]{3}", fields.get("出版时间", ""))):
+            if not fields.get("ISBN"):
+                if not re.match(r"^\d{4}-(0[1-9]|1[0-2])", fields["出版时间"]):
+                    raise ValueError("ISBN_MISSING")
+                return dict(title=fields["书名"], author=fields["作者"], publisher=fields["出版社"],
+                            isbn="", year=fields["出版时间"][:4], month=fields["出版时间"][:7])
             return dict(title=fields["书名"], author=fields["作者"], publisher=fields["出版社"],
                         isbn=isbn13(fields["ISBN"]), year=fields["出版时间"][:4])
         raise ValueError("BIBLIOGRAPHY_CONFLICT")
+    if public and public[0] and public[1] and re.fullmatch(r"[12]\d{3}", public[2]):
+        return dict(title=book["title"], author=book["author"], publisher=public[1],
+                    isbn=isbn13(public[0]), year=public[2])
     raise ValueError("EDITION_NOT_IDENTIFIED")
 
 
@@ -116,7 +133,10 @@ def metadata(url, raw, info):
     elif host == "e.dangdang.com":
         fields = {"".join(x.stripped_strings).replace("：", ":") for x in page.select("li")}
         tag = page.select_one("img.book_wrappage_img")
-        if (tag and same_title(tag.get("alt"), title) and "ISBN:"+number in fields
+        identity = (tag and same_title(tag.get("alt"), title) and "ISBN:"+number in fields
+                    if number else tag and tag.get("alt") == title and info.get("month")
+                    and any(re.fullmatch("出版时间:" + info["month"] + r"(?:-\d{2})?", f) for f in fields))
+        if (identity
                 and any(f.startswith("出版时间:"+info["year"]) for f in fields)
                 and names(author) == names("".join(x.get_text(strip=True) for x in page.select(".book_info .left_autor_block em")))
                 and pub in [x.get_text(strip=True) for x in page.select(".publish_value")]):
@@ -175,7 +195,16 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
     from tools import dangdang_cover as dd
     from bs4 import BeautifulSoup
     from concurrent.futures import ThreadPoolExecutor
-    info = edition(folder, book)
+    from tools import cover_channels as channels
+    identity = "copyright"
+    try:
+        info = edition(folder, book)
+    except ValueError as exc:
+        if str(exc) not in {"ISBN_MISSING", "PUBLISHER_MISSING", "EDITION_NOT_IDENTIFIED"} or not book.get("formal_book_id"):
+            raise
+        public = channels.reader_record(book, get)
+        info = edition(folder, book, public)
+        identity = "reader_record" if info["isbn"] else "title_author_press_month"
     number = info["isbn"]
     ref = reference.read_bytes()
     term = quote(info["title"].encode("gb18030"))
@@ -183,6 +212,8 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                f"https://search.jd.com/Search?keyword={number}",
                f"https://search.dangdang.com/?key={term}&category_path=98.00.00.00.00.00",
                *(p.replace("{isbn}", number) for p in pages)]
+    if not number:
+        queries = [queries[2]]
     results = []
     if not index:
         try:
@@ -207,17 +238,21 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         short_query = ("https://search.dangdang.com/?key=" + quote(main_title.encode("gb18030"))
                        + "&category_path=98.00.00.00.00.00")
 
-    def probe(url):
+    def probe(url, pending=None):
         row = dict(site=urlsplit(url).hostname)
         try:
-            page, raw = get(url)
+            if row["site"] == "book.douban.com" and get is read:
+                page, raw = channels.douban(get, url, folder)
+            else:
+                page, raw = pending.result() if pending else get(url)
             if row["site"] == "search.dangdang.com" and url.endswith("?key=" + number):
                 try:
-                    if any(r.get("isbn_confirmed") for r in results):
+                    provider = next((r["site"] for r in results if r.get("isbn_confirmed")), None)
+                    if provider:
                         originals = dd.indexed_gallery(page, raw, info)
                         if originals:
                             record = dict(site="search.dangdang.com", via="isbn_gallery",
-                                          verified_by="book.douban.com", images=[], status="NO_CLEAN_GAIN")
+                                          verified_by=provider, images=[], status="NO_CLEAN_GAIN")
                             checked, crop = dd.inspect_images(record, originals, page, ref, get)
                             if crop:
                                 return checked, crop
@@ -267,20 +302,59 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
         nonlocal best
         for row, data in responses:
             results.append(row)
-            if row.get("detail") and data:
+            if number and row.get("detail") and data:
                 dd.remember(folder, info, row["detail"])
             if row["status"] == "MATCH" and (not best or row["width"]*row["height"] > best[0]):
                 best = row["width"]*row["height"], data, row
 
+    def catalog_probe(task):
+        host, lookup = task
+        row = dict(site=host)
+        try:
+            verified, image = lookup(info, get)
+            if not verified:
+                return dict(row, status="EDITION_UNVERIFIED"), None
+            row["isbn_confirmed"] = True
+            if not image:
+                return dict(row, status="NO_IMAGE"), None
+            data = get(image)[1]
+            width, height = dimensions(data)
+            return dict(row, status=compare(ref, data), width=width, height=height), data
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, IndexError) as exc:
+            return dict(row, status="CATALOG_UNAVAILABLE", error=type(exc).__name__), None
+
     with ThreadPoolExecutor(3) as pool:
         collect(pool.map(probe, dict.fromkeys(queries)))
-        if not best and short_query and not any(r.get("detail") for r in results):
+        if get is read and number and info["publisher"] == "清华大学出版社":
+            collect([catalog_probe(("www.tup.tsinghua.edu.cn", channels.tsinghua))])
+        if not number and not best:
+            issue = dict(site="ncpssd.org", status="ISSUE_UNVERIFIED")
+            try:
+                url = channels.serial(info, get)
+                if url:
+                    data = get(url)[1]
+                    w, h = dimensions(data)
+                    match = channels.serial_match(ref, data)
+                    issue.update(status="MATCH" if match else "ARTWORK_REVIEW",
+                                 via="journal_issue", width=w, height=h, image=url)
+                    collect([(issue, data)])
+                else:
+                    results.append(issue)
+            except (ImportError, OSError, ValueError, TypeError, SyntaxError) as exc:
+                results.append(dict(issue, status="ISSUE_UNAVAILABLE", error=type(exc).__name__))
+        if not best and number and short_query and not any(r.get("detail") for r in results):
             candidate, data = probe(short_query)
             candidate["via"] = "main_title"
             collect([(candidate, data)])
-        if not best:
-            collect([probe(paper)])
-        if not best and not any(r.get("detail") and r.get("width") for r in results):
+        if not best and number:
+            pending = None
+            if get is read:
+                pending = pool.submit(get, paper)
+                collect(pool.map(catalog_probe, [("books.google.com", channels.google),
+                                                 ("libris.kb.se", channels.libris)]))
+            if not best:
+                collect([probe(paper, pending)])
+        if number and not best and not any(r.get("detail") and r.get("width") for r in results):
             # Keep network activity injectable in offline regression tests.
             if search is None and get is read:
                 from tools.cover_search import external
@@ -304,7 +378,9 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                 collect([(row, data)])
                 if data and row.get("detail"):
                     break
-    report = dict(isbn=number, candidates=results, status="KEPT_CURRENT")
+    report = dict(isbn=number, identity=identity, candidates=results, status="KEPT_CURRENT")
+    if best and best[2].get("via") == "journal_issue":
+        report["identity"] = "journal_year_issue"
     if not any(row.get("detail") and row.get("width") for row in results):
         report["cloud_search_query"] = f'site:e.dangdang.com/touch/products/ "{info["title"]}" {info["author"]}'
     if best:
