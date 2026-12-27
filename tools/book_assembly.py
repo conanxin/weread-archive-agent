@@ -247,31 +247,36 @@ def drop_spare_copies(media: list[tuple[str, str, Path, str]], chapters) -> tupl
         ordinal = int(name.split("/")[2])
         return name.removeprefix("OEBPS/") in markup[ordinal]
 
-    sizes, digests, by_source = {}, {}, {}
-    for old, new, source, _mime in media:
-        by_source.setdefault(source, []).append((old, new))
+    # Size and CRC only select candidates. Never omit on CRC alone.
+    signatures, digests, by_source = {}, {}, {}
+    for old, new, source, mime in media:
+        if mime.startswith("image/"):
+            by_source.setdefault(source, []).append((old, new))
+    referenced = set()
     for source, names in by_source.items():
         with zipfile.ZipFile(source) as z:
-            sizes.update({new: z.getinfo(old).file_size for old, new in names})
-    wanted = {sizes[new] for _, new, _, mime in media if used(new) and mime.startswith("image/")}
-    spare_sizes = {sizes[new] for _, new, _, mime in media
-                   if not used(new) and mime.startswith("image/")} & wanted
-
-    def digest(old, new, source):
-        if new not in digests:
+            for old, new in names:
+                info = z.getinfo(old)
+                signatures[new] = (info.file_size, info.CRC)
+                if used(new):
+                    referenced.add(new)
+    spare = signatures.keys() - referenced
+    candidates = {signatures[n] for n in spare} & {signatures[n] for n in referenced}
+    for source, names in by_source.items():
+        pairs = [(old, new) for old, new in names if signatures[new] in candidates]
+        if pairs:
             with zipfile.ZipFile(source) as z:
-                digests[new] = hashlib.sha256(z.read(old)).digest()
-        return digests[new]
-
-    present = {digest(old, new, source) for old, new, source, mime in media
-               if used(new) and mime.startswith("image/") and sizes[new] in spare_sizes}
+                for old, new in pairs:
+                    digests[new] = hashlib.sha256(z.read(old)).digest()
+    present = {digests[n] for n in referenced if n in digests}
     kept, omitted = [], []
     for row in media:
-        old, new, source, mime = row
-        spare = (mime.startswith("image/") and not used(new) and sizes[new] in spare_sizes
-                 and digest(old, new, source) in present)
-        (omitted if spare else kept).append(row)
-    return kept, {"count": len(omitted), "bytes": sum(sizes[row[1]] for row in omitted)}
+        new = row[1]
+        if new in spare and digests.get(new) in present:
+            omitted.append(signatures[new][0])
+        else:
+            kept.append(row)
+    return kept, {"count": len(omitted), "bytes": sum(omitted)}
 
 
 def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,str]],
@@ -489,9 +494,16 @@ def assemble_book(
         for ordinal, xhtml, css in chapter_data:
             dest.writestr(f"OEBPS/text/chapter_{ordinal:04d}.xhtml", xhtml)
             dest.writestr(f"OEBPS/styles/chapter_{ordinal:04d}.css", css)
-        for old, new, source, _mime in media:
+        # Chapter assets are contiguous. Keep just one input archive open.
+        from itertools import groupby
+        for source, group in groupby(media, key=lambda row: row[2]):
             with zipfile.ZipFile(source) as z:
-                dest.writestr(new, z.read(old))
+                for old, new, _, mime in group:
+                    data = z.read(old)
+                    mode = zipfile.ZIP_DEFLATED
+                    if mime == "image/jpeg" and data.startswith(b"\xff\xd8"):
+                        mode = zipfile.ZIP_STORED
+                    dest.writestr(new, data, compress_type=mode)
     verification = inspector(staged, expected=len(items))
     if verification["status"] != GOOD_EPUB:
         raise ValueError("ASSEMBLED_EPUB_STRUCTURE_INCOMPLETE")

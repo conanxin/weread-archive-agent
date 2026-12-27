@@ -108,6 +108,8 @@ class IndependentFormats(unittest.TestCase):
                 w.writestr(name, z.read(name).replace(b'data-wr-body="2"', b'data-wr-body="4"'))
         r = audit(self.book, epub=dest, txt=self.files["txt"])
         self.assertEqual(r["formats"]["epub"]["issues"]["boundaries"], [1, 2])
+        differences = r["formats"]["epub"]["issues"]["segments"]
+        self.assertEqual([(d["ordinal"], d["part"]) for d in differences], [(1, 2), (2, 2)])
         self.assertTrue(r["formats"]["txt"]["ok"])
 
     def test_unreadable_output_does_not_abort_siblings(self):

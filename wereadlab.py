@@ -326,7 +326,7 @@ def inspect_epub(path: Path, expected: int | None = None) -> dict:
 
 class MarkdownWriter(HTMLParser):
     def __init__(self, document: str, names: set[str], image_map: dict[str, str],
-                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None, asset_names=None):
+                 *, ordinal: int = 1, glyphs: GlyphIndex | None = None, read_image=None, prefix=None, asset_names=None, save_image=None):
         super().__init__(convert_charrefs=True)
         self.parts: list[str | dict] = []
         self.ordinal = ordinal
@@ -343,6 +343,7 @@ class MarkdownWriter(HTMLParser):
         self.names = names
         self.image_map = image_map
         self.asset_names = asset_names
+        self.save_image = save_image
         self.missing_images: list[str] = []
         self.in_body = False
         self.skip_depth = 0
@@ -390,7 +391,10 @@ class MarkdownWriter(HTMLParser):
                 if self.asset_names is None:
                     local = f"images/{len(self.image_map)+1:04d}{ext}"
                 else:
-                    digest = sha256(self.read_image(original)).digest()
+                    data = self.read_image(original)
+                    digest = sha256(data).digest()
+                    if digest not in self.asset_names and self.save_image:
+                        self.save_image(f"images/{len(self.asset_names)+1:04d}{ext}", data)
                     local = self.asset_names.setdefault(digest, f"images/{len(self.asset_names)+1:04d}{ext}")
                 self.image_map[original] = local
             local = self.image_map[original]
@@ -456,6 +460,11 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
                 if header.startswith(b"\xff\xd8"):
                     header += fp.read(65536)
                 return header
+        def save_image(local, data):
+            dest = directory / local
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+
         fragments.append(["# " + book_title])
         for ordinal, ident in enumerate(spine, 1):
             entry = manifest.get(ident)
@@ -465,7 +474,8 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             if document not in names:
                 continue
             writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
-                                    glyphs=glyphs, read_image=z.read, prefix=prefix, asset_names=asset_names)
+                                    glyphs=glyphs, read_image=z.read, prefix=prefix, asset_names=asset_names,
+                                    save_image=save_image)
             markup = z.read(document).decode("utf-8-sig", errors="replace")
             writer.feed(markup)
             writer.close()
@@ -475,10 +485,6 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             reference_count += writer.image_index
             fragments.append(writer.parts)
             missing.extend(writer.missing_images)
-        for local, original in {v: k for k, v in image_map.items()}.items():
-            dest = directory / local
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(z.read(original))
     snippets = {}
     for parts in fragments:
         snippets.update(glyph_context(parts))

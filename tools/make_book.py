@@ -57,10 +57,18 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, progress=la
     repaired = {r["ordinal"]: r["counts"]["html_named_entities"]
                 for r in source.get("markup_repairs", []) if "html_named_entities" in r["counts"]}
     cached = {r["ordinal"]: r["html_named_entities"] for r in source.get("entity_repairs", [])}
+    audit = data["format_audit"]
+    counts = audit.get("source", {})
+    rows = audit.get("formats", {}).get("epub", {}).get("segments", [])
+    segments = {key: counts.get(key, 0) for key in (
+        "parts", "multi", "continuation_characters", "continuation_images", "image_only_continuations")}
+    segments["compared"] = len(rows)
+    segments["differences"] = [row for row in rows if row["issues"]]
     old_pdf = output / "book.pdf"
     return {
         **short,
         "chapters": data["chapter_count"],
+        "segments": segments,
         "html_named_entities": {"chapters": len(repaired.keys() | cached.keys()),
                                 "capture": sum(repaired.values()), "assembly": sum(cached.values())},
         "files": {kind: {"path": path, "mb": round(Path(path).stat().st_size / 2**20, 1)}
@@ -108,6 +116,14 @@ def summary(data: dict) -> str:
     lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
     lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    segments = data.get("segments", {})
+    if segments.get("multi"):
+        lines.append(f"多段条目 {segments['multi']} 个，纯图续段 {segments['image_only_continuations']} 个，"
+                     f"续段含 {segments['continuation_characters']} 字、{segments['continuation_images']} 处图片")
+        for row in segments["differences"][:5]:
+            image = row.get("first_image_difference")
+            where = f"第 {row['ordinal']} 项第 {row['part']} 段"
+            lines.append(where + (f"第 {image} 图" if image else "") + "：" + ", ".join(row["issues"]))
     entities = data.get("html_named_entities", {})
     if entities.get("chapters"):
         lines.append(f"HTML 命名实体转换涉及 {entities['chapters']} 章，"

@@ -96,3 +96,11 @@ Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。ma
 - `html_named_entities` 分列涉及章数、采集时和合并时转换次数。同一位置若被外部写入器重新编码，两个阶段可能各计一次。逐章明细见 `book.report.json` 的 `source_bodies.markup_repairs` 与 `source_bodies.entity_repairs`。
 - 例如 `&nbsp;` 转成 `&#160;`，保留不换行语义。保留 XML 预定义实体、数字引用、已经转义的字面量、注释和 CDATA。遇到未知实体不猜字。合并时报 `CHAPTER_XML_INVALID`，按 ordinal、line（从 1 起）、column（从 0 起）检查工作 XHTML。多段缓存预检也可能先报 `CHAPTER_MARKUP_INVALID`。
 - 重新核对章节内容、图像顺序与哈希、注释和锚点。忽略空白的正文核对不能证明不换行空格保真，另用 `python -m unittest discover -s tests -p test_xhtml_entities.py` 验证实际码点。
+
+### 多段正文与纯图续段
+
+`make-book --json` 的 `segments` 列出来源总段数、含多段的条目数、续段字符数、图片引用次数和纯图续段数。`compared` 只统计多段条目的 EPUB 对照行，含未显式包裹的首段。单段章节仍按章检查。以格式核查总状态为准，缺少来源依据或成品不可读时，差异列表为空也不能判为通过。
+
+在 `book.report.json` 查看 `format_audit.formats.epub.segments`。每行有队列编号、从 1 起的阅读顺序、预期与实际段标记、规范化字符数和图片数。图片按出现位置逐次比较，重复图不会合并计数。差异包括边界、文字、图片数量、内容或顺序、图文位置。首个图片差异从段内第 1 图起算。移除中间段会让后续位置连带错位，先检查第一处。纯图续段只能通过图片核查确认，不能用 TXT 字数推断。
+
+组装时按章节打开图像包，大小和 CRC 只用于筛选候选，舍弃未引用副本前必须核对 SHA-256。JPEG 文件头与类型都匹配时直接存储，不重编码，成书可能略大。Markdown 按摘要首次出现写图。未请求 PDF 时核查不持有整书的原图字节，最终 EPUB 仍独立读取并比较。

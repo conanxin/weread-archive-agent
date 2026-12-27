@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from tools.xhtml_entities import xml_entities
+from tools.segment_audit import compare_segments
 from tools.audit_coverage import reconcile
 from tools.region_audit import RegionAudit, raw_note_match
 from tools.book_assembly import _find_package, _read_validated_sources
@@ -56,7 +57,7 @@ class Chapter:
 
 
 def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, glyph_ids=None,
-            preserve=None, glyph_counts=None):
+            preserve=None, glyph_counts=None, keep_bytes=True):
     """Independent DOM traversal. Keep image anchors in the text comparison."""
     part = Chapter(ordinal)
     plain, md, txt = [], [], []
@@ -105,7 +106,7 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
             part.images.append((key, len(norm("".join(plain)))))
             if assets is not None:
                 ext = Path(target).suffix.lower()
-                assets.setdefault(key, (raw, f"{len(assets):04d}{ext}"))
+                assets.setdefault(key, (raw if keep_bytes else None, f"{len(assets):04d}{ext}"))
                 char = labels.get(key)
                 marker = ""
                 if not indexed and glyph_ids is not None and inline_candidate(
@@ -156,7 +157,7 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
     return part
 
 
-def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
+def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None, *, keep_bytes=True):
     from wereadlab import inspect_epub
     rows, catalog = _read_validated_sources(directory / "chapters.sqlite",
                                              directory / "catalog.json", inspect_epub)
@@ -212,7 +213,7 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
                 original.remove(first)
                 stats["generated_titles"] += 1
             item = observe(archive, name, original, i, labels=labels, assets=assets, indexed=bool(cover),
-                           glyph_ids=glyph_ids, preserve=preserve, glyph_counts=glyph_counts)
+                           glyph_ids=glyph_ids, preserve=preserve, glyph_counts=glyph_counts, keep_bytes=keep_bytes)
             item.raw_notes_ok = raw_note_match(path.with_suffix(".partial.epub"), markup)
             if not item.raw_notes_ok:
                 stats["note_anchor_mismatches"] += 1
@@ -288,7 +289,7 @@ def text_differences(chapters, actual, field):
     return {"extra_text": True} if pos != len(actual) else {}
 
 
-def check_epub(path, chapters, regions=None):
+def check_epub(path, chapters, regions=None, *, segments=None):
     with ZipFile(path) as z:
         if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
             return {"archive": False}
@@ -298,6 +299,11 @@ def check_epub(path, chapters, regions=None):
         issues = {}
         for (name, markup), expected in zip(entries, chapters):
             got = observe(z, name, xml_body(markup), expected.ordinal)
+            for row in compare_segments(expected, got):
+                if segments is not None:
+                    segments.append(row)
+                if row["issues"]:
+                    issues.setdefault("segments", []).append(row)
             if regions is not None:
                 regions.epub(expected, got)
             for key in ("text", "images", "boundaries", "borders"):
@@ -415,7 +421,7 @@ def check_pdf(path, chapters, assets, regions=None):
 
 def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None,
           glyph_preserve=None, manual_pages=(), sampled_pages=(), require_reader=False):
-    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map, glyph_preserve)
+    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map, glyph_preserve, keep_bytes=pdf is not None)
     chapters[0].book_title = norm(title)
     checks = {}
     for name, path in (("epub", epub), ("md", md), ("txt", txt), ("pdf", pdf)):
@@ -425,7 +431,8 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
         regions = RegionAudit(chapters)
         try:
             if name == "epub":
-                issues = check_epub(path, chapters, regions)
+                metrics["segments"] = []
+                issues = check_epub(path, chapters, regions, segments=metrics["segments"])
             elif name == "md":
                 issues = check_markdown(path, chapters, bool(cover), regions)
             elif name == "txt":

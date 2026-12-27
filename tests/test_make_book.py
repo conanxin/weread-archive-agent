@@ -106,6 +106,8 @@ class MakeBookTests(Base):
         data = json.loads(out)
         self.assertEqual((code, data["status"]), (0, "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"))
         self.assertEqual(set(data["files"]), {"epub", "md", "txt"})
+        self.assertEqual(data["segments"]["compared"], 4)
+        self.assertEqual(data["segments"]["differences"], [])
         self.assertEqual((data["format_audit"], data["problems"]), ("FORMAT_AUDIT_PASS", []))
         self.assertLess(len(out), 3000)
         self.assertIn("正在", err)
