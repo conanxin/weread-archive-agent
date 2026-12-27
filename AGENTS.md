@@ -69,4 +69,4 @@ P0 CLI / offline EPUB tests; P1 sample real-book acceptance and report quality; 
 
 ## Optional public cover discovery
 
-When the user requests a larger same-edition cover, use the workflow in docs/guide/assemble.md. If cloud_search_query is returned and public search is available, run that title/author query and pass the returned URL list to tools.edition_cover via --search-results before final assembly. Keep search files under .local. Only verified candidates may replace the cached edition. Report when the retailer did not list a title or when external search was needed. Do not send private chapters, screenshots or credentials to a search provider.
+First-time make-book can search for the same edition automatically. See docs/guide/assemble.md. Do not require an agent-provided result list or an existing cover cache. Use --offline-cover for strictly local builds. Distinguish external search hits, verified paper-to-ebook links, verified product crops and fallback images. Keep private reports under .local. Never transmit chapters or reader credentials to a search provider.

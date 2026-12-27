@@ -67,7 +67,13 @@ class Search(TestCase):
                '<div id="detail_describe">ISBN：9780306406157</div>'
                '<a data-imghref="//img3.ddimg.cn/1/2/12345678-1_u_99.jpg"></a>'
                '<a data-imghref="//img3.ddimg.cn/1/2/99999999-1_u_99.jpg"></a>').encode("gb18030")
-        self.assertEqual(len(dd.gallery(url, raw, info)), 1)
+        raw += b'<script>var product={"eBookId":"1900000002"}</script>'
+        evidence = {}
+        self.assertEqual(len(dd.gallery(url, raw, info, evidence=evidence)), 1)
+        self.assertEqual(evidence["linked_ebook"], dd.CLOUD + "1900000002.html")
+        wrong = {}
+        dd.gallery(url, raw, dict(info, isbn="9783161484100"), evidence=wrong)
+        self.assertFalse(wrong)
         self.assertFalse(dd.gallery(url, raw, dict(info, year="2019")))
         self.assertFalse(dd.gallery(url, raw, dict(info, isbn="9783161484100")))
 

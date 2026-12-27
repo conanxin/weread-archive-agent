@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from hashlib import sha256
 from pathlib import Path
 
 from tools.preassembly_risk_audit import audit_book
@@ -41,7 +43,7 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, offline_cover=False, progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
@@ -49,11 +51,24 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
     lookup = None
     if not no_cover and not cover:
         from tools.reader_cover import refresh, select
-        metadata = json.loads((folder / "catalog.json").read_bytes())["book"]
+        from tools.edition_cover import cached_edition
+        catalog = (folder / "catalog.json").read_bytes()
+        metadata = json.loads(catalog)["book"]
         if refresh_cover:
             lookup = refresh(folder, metadata)
         cover = select(folder, metadata)
-        if find_cover:
+        stamp = folder / "cover-search.sha256"
+        signature = sha256(catalog).hexdigest()
+        try:
+            done = stamp.read_bytes() == signature.encode("ascii")
+        except OSError:
+            done = False
+        first = (not offline_cover and not refresh_cover and not (done and cover)
+                 and re.fullmatch("[a-zA-Z0-9]{16,128}", metadata.get("reader_id", ""))
+                 and not any((folder / n).exists() for n in ("cover.jpg", "cover.jpeg", "cover.png"))
+                 and cached_edition(folder) is None)
+        if find_cover or first:
+            progress("正在按书号核验封面，云阅读未命中时自动站外检索…")
             from tools.edition_cover import discover
             if not cover:
                 refresh(folder, metadata)
@@ -62,6 +77,10 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
                 try:
                     lookup = discover(folder, metadata, cover)
                     cover = select(folder, metadata)
+                    if lookup["status"] == "EDITION_CACHED" or any(
+                            row.get("detail") and row.get("width")
+                            for row in lookup["candidates"]):
+                        stamp.write_bytes(signature.encode("ascii"))
                 except (ImportError, OSError, ValueError, KeyError) as exc:
                     lookup = dict(status="LOOKUP_UNAVAILABLE", reason=type(exc).__name__)
             else:
@@ -143,6 +162,9 @@ def summary(data: dict) -> str:
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
     if data.get("verified_copyright_estimates"):
         lines.append("版权页字数低于目录估算，已通过与本次缓存匹配的在线 EPUB 核验")
+    candidates = data.get("cover_lookup", {}).get("candidates", [])
+    if any(item.get("status") == "PRODUCT_VERIFICATION_REQUIRED" for item in candidates):
+        lines.append("当当商品页需要浏览器验证，纸书关联编号和商品图未核实")
     if data.get("cover_lookup", {}).get("status") in ("LOOKUP_UNAVAILABLE", "NO_REFERENCE", "KEPT_CURRENT"):
         lines.append("没有取得通过同版核验的更大封面，保留现有结果")
     if data.get("cover_sha256"):

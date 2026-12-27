@@ -122,14 +122,14 @@ python wereadlab.py make-book "$book" --output-dir "D:\books\书名_作者" --js
 ```
 
 - 新书运行 `catalog` 时自动查找微信读书页面的原书封面。核对书名后，仅比较同一封面的公开版本，按解码后的像素面积选择，不放大。查找失败不阻断目录采集，已有较大缓存不降级。
-- `make-book` 默认离线，从当前书籍缓存和 cover.jpg、cover.jpeg、cover.png 中选最大图。旧书可运行 `python wereadlab.py make-book "书名" --refresh-cover --pdf` 联网补取并同时生成两种格式。也可用 `--cover 路径` 指定本机 JPEG 或 PNG，或用 `--no-cover` 跳过封面。这三个选项互斥。WSL 脚本同样接受 `--pdf`、`--refresh-cover`、`--no-cover`。
+- `make-book` 首次成书自动补查同版封面，使用 `--offline-cover` 可禁止联网。离线时从当前书籍缓存和 cover.jpg、cover.jpeg、cover.png 中选最大图。旧书可运行 `python wereadlab.py make-book "书名" --refresh-cover --pdf` 联网补取并同时生成两种格式。也可用 `--cover 路径` 指定本机 JPEG 或 PNG，或用 `--no-cover` 跳过封面。各封面选项互斥。WSL 脚本同样接受 `--pdf`、`--refresh-cover`、`--no-cover`。
 - PDF 先排正文，再插入一张等比封面。物理页数增加一页，逻辑页标为 Cover、1、2…，原页脚不变。只显示物理页序的阅读器会把正文第一页显示为第 2 页。格式核对中的 pages、drawings 仅统计正文，两种格式的封面摘要必须一致。
 - 只在第一次写入 EPUB 时写封面、封面页和 OPF 声明。原始图片字节保持不变。封面为阅读顺序第一项，正文编号、图片和注释统计均单独计算。封面图片摘要见 cover_sha256。无效图片或缺少 Pillow 时会报告失败，不覆盖原有 EPUB。
 - --output-dir 指向成品目录本身，使用固定文件名 book.epub、book.report.json 和 book/。每本书使用独立目录。重复运行会更新同名成品。同一本书不要从 Windows 和 WSL 同时构建。
 
 ### 从公开书目选择同版大图
 
-平时成书保持离线。需要查找更大封面时，在执行成书的 Python 环境准备 Pillow、beautifulsoup4、requests。先有微信读书平面封面作为比对基准，再运行以下命令。
+未指定封面且没有手工封面的新书，首次成书会联网。需要查找更大封面时，在执行成书的 Python 环境准备 Pillow、beautifulsoup4、requests。先有微信读书平面封面作为比对基准，再运行以下命令。
 
 ```bash
 python wereadlab.py make-book "$book" --find-cover --pdf --json
@@ -167,7 +167,13 @@ TXT 缺少“版权信息”四字标题时会标明 copyright_heading_only，�
 python -m tools.edition_cover --book-dir "$book" --render-search
 ```
 
-站内漏收时，报告的 cloud_search_query 给出公开网页查询。具备网页搜索能力的代理可以把查询返回的网址逐行写入书目录的 dangdang-search.txt 后运行 --find-cover。也可以单独传入 UTF-8 的网址列表或搜索结果 HTML。命令行本身不调用第三方搜索引擎。程序只提取当当域名下的商品编号，最多取五个外部线索，统一转为移动详情页，不打开列表中的其他网址。缓存仅在校验成功后写入。
+若站内结果或已有详情链接未能核实电子版，工具使用 Exa 公开搜索接口查询书名、作者与限定站点，不需要另一个代理，也不提交章节内容和登录信息。最多核验四个搜索候选。并行的纸书查询按 ISBN 筛选，在书名、出版方、作者、年份及 ISBN 核对后提取商品页明确标注的 eBookId。两条路径拿到的编号都要回到电子书详情页核验，不能直接认定同版。
+
+在 JSON 的 cover_lookup.candidates 中查看 SEARCH_COMPLETE 和 hits，详情页的 via 为 external_search 或 isbn_product。搜索超时、验证阻断或没有同版结果时保留现有图，不能把本轮计为高清命中。已验证的新版封面可离线复用。无命中不会永久锁定失败，下一次自动重试。可用 --find-cover 强制更新，或 --offline-cover 完全跳过搜索。
+
+Windows 如需要人工完成网站验证，可将 WEREAD_DANGDANG_PROFILE 指向专用的本地 Edge 配置目录，需 Playwright 与 Edge。只用于访问核验后的当当纸书候选地址，不要使用个人常用浏览器目录。页面出现验证时请手动完成，超时会放弃该候选。
+
+仍无结果时，报告的 cloud_search_query 给出公开网页查询。具备网页搜索能力的代理可以把查询返回的网址逐行写入书目录的 dangdang-search.txt 后运行 --find-cover。也可以单独传入 UTF-8 的网址列表或搜索结果 HTML。上述手工输入仅用于补充，正常使用无需准备列表。程序只提取当当域名下的商品编号，最多取五个外部线索，统一转为移动详情页，不打开列表中的其他网址。缓存仅在校验成功后写入。
 
 ```bash
 python -m tools.edition_cover --book-dir "$book" --search-results "$results"

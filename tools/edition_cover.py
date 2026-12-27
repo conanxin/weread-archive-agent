@@ -134,7 +134,7 @@ def compare(reference, candidate):
     return "MATCH" if sum(error)/3 <= 10 else "ARTWORK_REVIEW"
 
 
-def discover(folder, book, reference, pages=(), get=read, *, index="", render=False):
+def discover(folder, book, reference, pages=(), get=read, *, index="", render=False, search=None):
     from tools import dangdang_cover as dd
     from bs4 import BeautifulSoup
     from concurrent.futures import ThreadPoolExecutor
@@ -208,13 +208,42 @@ def discover(folder, book, reference, pages=(), get=read, *, index="", render=Fa
                         and re.fullmatch("[A-Z_]+", str(exc)) else type(exc).__name__), None
 
     best = None
-    with ThreadPoolExecutor(3) as pool:
-        for row, data in pool.map(probe, dict.fromkeys(queries)):
+
+    def collect(responses):
+        nonlocal best
+        for row, data in responses:
             results.append(row)
             if row.get("detail") and data:
                 dd.remember(folder, info, row["detail"])
             if row["status"] == "MATCH" and (not best or row["width"]*row["height"] > best[0]):
                 best = row["width"]*row["height"], data, row
+
+    with ThreadPoolExecutor(3) as pool:
+        collect(pool.map(probe, dict.fromkeys(queries)))
+        if not any(r.get("detail") and r.get("width") for r in results):
+            # Keep network activity injectable in offline regression tests.
+            if search is None and get is read:
+                from tools.cover_search import external
+                search = external
+            pages_found = []
+            if search:
+                try:
+                    pages_found = list(dd.cloud_links(" ".join(search(info))))[:4]
+                    results.append(dict(site="mcp.exa.ai", status="SEARCH_COMPLETE", hits=len(pages_found)))
+                except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+                    results.append(dict(site="mcp.exa.ai", status="SEARCH_UNAVAILABLE", error=type(exc).__name__))
+            sources = {url: "external_search" for url in pages_found}
+            for row in results:
+                if row.get("linked_ebook"):
+                    sources.setdefault(row["linked_ebook"], "isbn_product")
+            for url, method in sources.items():
+                if url in queries:
+                    continue
+                row, data = probe(url)
+                row["via"] = method
+                collect([(row, data)])
+                if data and row.get("detail"):
+                    break
     report = dict(isbn=number, candidates=results, status="KEPT_CURRENT")
     if not any(row.get("detail") and row.get("width") for row in results):
         report["cloud_search_query"] = f'site:e.dangdang.com/touch/products/ "{info["title"]}" {info["author"]}'

@@ -50,7 +50,7 @@ def products(raw, title):
             yield url
 
 
-def gallery(page, raw, info):
+def gallery(page, raw, info, *, evidence=None):
     from bs4 import BeautifulSoup
     dom = BeautifulSoup(raw.decode("gb18030", "replace"), "html.parser")
     def text(selector):
@@ -62,6 +62,11 @@ def gallery(page, raw, info):
             and info["author"] in text("#author")
             and "出版社:"+info["publisher"]+"出版时间:"+info["year"] in label):
         return []
+    # Only trust explicit sibling editions on the verified paper product itself.
+    if evidence is not None:
+        ids = set(re.findall(r'"eBookId"\s*:\s*"(19\d{8})"', raw.decode("gb18030", "replace")))
+        if len(ids) == 1:
+            evidence["linked_ebook"] = CLOUD + ids.pop() + ".html"
     sku = urlsplit(page).path.split("/")[-1].split(".")[0]
     urls = [urljoin(page, a["data-imghref"]) for a in dom.select("a[data-imghref]")]
     return list(dict.fromkeys(u for u in urls if re.fullmatch(
@@ -69,19 +74,27 @@ def gallery(page, raw, info):
 
 
 def scan_gallery(search, raw, info, ref, get):
-    import cv2
     report = dict(site="product.dangdang.com", status="NO_VERIFIED_GALLERY", images=[])
     for url in list(dict.fromkeys(products(raw, info["title"])))[:2]:
         try:
-            page, content = get(url)
-            links = gallery(page, content, info)
+            page, content = product_page(url, search, get)
+            links = gallery(page, content, info, evidence=report)
+            if report.get("linked_ebook") and not links:
+                return dict(report, product=page), None
         except (OSError, ValueError) as exc:
+            if (getattr(getattr(exc, "response", None), "status_code", None) in (403, 405, 429)
+                    or str(exc) == "PRODUCT_VERIFICATION_REQUIRED"):
+                return dict(report, status="PRODUCT_VERIFICATION_REQUIRED"), None
             report["status"] = "PRODUCT_FETCH_FAILED"
             report["reason"] = type(exc).__name__
             continue
         if not links:
             continue
         report.update(status="NO_CLEAN_GAIN", product=page)
+        try:
+            import cv2
+        except ImportError:
+            return dict(report, status="CROP_NEEDS_OPENCV"), None
         best = None
         for image in links:
             try:
@@ -118,3 +131,30 @@ def rendered_links(title):
             return list(cloud_links(" ".join(urls)))[:4]
         finally:
             browser.close()
+
+
+def product_page(url, search, get):
+    """An explicitly configured, dedicated browser profile supports manual verification."""
+    import os
+    profile = os.environ.get("WEREAD_DANGDANG_PROFILE")
+    if not profile:
+        return get(url, search)
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright, Error, TimeoutError as BrowserTimeout
+    try:
+        with sync_playwright() as p:
+            ctx = p.chromium.launch_persistent_context(
+                str(Path(profile).resolve()), channel="msedge", headless=False, no_viewport=True)
+            try:
+                tab = ctx.pages[0] if ctx.pages else ctx.new_page()
+                tab.goto(url, wait_until="commit", timeout=20000)
+                tab.locator("#detail_describe").wait_for(state="attached", timeout=90000)
+                if urlsplit(tab.url).netloc != "product.dangdang.com" or urlsplit(tab.url).path != urlsplit(url).path:
+                    raise ValueError("PRODUCT_REDIRECTED")
+                return url, tab.content().encode("gb18030")
+            finally:
+                ctx.close()
+    except BrowserTimeout as exc:
+        raise ValueError("PRODUCT_VERIFICATION_REQUIRED") from exc
+    except Error as exc:
+        raise ValueError("PRODUCT_BROWSER_UNAVAILABLE") from exc
