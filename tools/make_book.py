@@ -7,7 +7,7 @@ from pathlib import Path
 from tools.preassembly_risk_audit import audit_book
 
 READY = "BOOK_FILES_READY_COMPLETENESS_UNVERIFIED"
-KEYS = ("ordinal", "missing", "python", "install", "note", "file", "error_code", "pending", "running", "failed", "complete")
+KEYS = ("ordinal", "line", "column", "missing", "python", "install", "note", "file", "error_code", "pending", "running", "failed", "complete")
 PROBLEMS = {
     "MARKDOWN_IMAGE_COUNT_MISMATCH": "Markdown 的图片数与 EPUB 不一致",
     "MARKDOWN_UNRESOLVED_IMAGE": "Markdown 里有打不开的图片",
@@ -53,10 +53,16 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, progress=la
     if "artifacts" not in data:
         return {**short, **{key: data[key] for key in KEYS if key in data}}
     risks = audit_book(folder)
+    source = data.get("source_bodies", {})
+    repaired = {r["ordinal"]: r["counts"]["html_named_entities"]
+                for r in source.get("markup_repairs", []) if "html_named_entities" in r["counts"]}
+    cached = {r["ordinal"]: r["html_named_entities"] for r in source.get("entity_repairs", [])}
     old_pdf = output / "book.pdf"
     return {
         **short,
         "chapters": data["chapter_count"],
+        "html_named_entities": {"chapters": len(repaired.keys() | cached.keys()),
+                                "capture": sum(repaired.values()), "assembly": sum(cached.values())},
         "files": {kind: {"path": path, "mb": round(Path(path).stat().st_size / 2**20, 1)}
                   for kind, path in data["artifacts"].items()},
         "format_audit": data["format_audit"]["status"],
@@ -94,12 +100,18 @@ def summary(data: dict) -> str:
         lines += [f"  {row['title']}　{row['book_dir']}" for row in data.get("matches", [])]
         if data.get("ordinal"):
             lines.append(f"出问题的是第 {data['ordinal']} 章")
+        if "line" in data:
+            lines.append(f"XML 第 {data['line']} 行，列偏移 {data['column']}")
         lines += [str(data[key]) for key in ("error_code", "file", "note") if data.get(key)]
         return "\n".join(lines)
     good = data["status"] == READY
     lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
     lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    entities = data.get("html_named_entities", {})
+    if entities.get("chapters"):
+        lines.append(f"HTML 命名实体转换涉及 {entities['chapters']} 章，"
+                     f"采集时 {entities['capture']} 处，合并时 {entities['assembly']} 处")
     lines += ["问题：" + PROBLEMS.get(code, code) for code in data["problems"]]
     if data["missing_source_images"]:
         lines.append("网站缺图（已放占位图）：第 " + _numbers(r["ordinal"] for r in data["missing_source_images"]) + " 章")

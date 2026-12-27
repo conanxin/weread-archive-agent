@@ -22,6 +22,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
+from tools.xhtml_entities import xml_entities
 from tools.chapter_worker import file_sha256, GOOD_EPUB
 from tools.reading_toc import ReadingTOC
 from tools.plate_layout import apply_plates
@@ -424,6 +425,15 @@ def assemble_book(
                     raise ValueError("SOURCE_IMAGE_COUNT_SHORTFALL")
                 checked_images += 1
         text, css, assets = _extract_chapter(item, report["css_unavailable"])
+        # Old checkpoints stay byte-identical. Normalize only the working XHTML.
+        changes = {}
+        text = xml_entities(text, changes)
+        if changes:
+            coverage.setdefault("entity_repairs", []).append(dict(ordinal=ordinal, **changes))
+        try:
+            ET.fromstring(text)
+        except ET.ParseError as exc:
+            raise ChapterProblem("CHAPTER_XML_INVALID", ordinal) from exc
         if re.search(r'\sdata-wr-body\s*=', text, re.I) and len(record.get("bodies", [])) < 2:
             raise ValueError("MISSING_MULTI_BODY_RECEIPT")
         if reading_edition:

@@ -9,6 +9,7 @@ import re
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from tools.xhtml_entities import xml_entities
 from tools.audit_coverage import reconcile
 from tools.region_audit import RegionAudit, raw_note_match
 from tools.book_assembly import _find_package, _read_validated_sources
@@ -191,6 +192,7 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None):
             stats["unverified_image_bindings"] += 1
         with ZipFile(path) as archive:
             [(name, markup)] = documents(archive)
+            markup = xml_entities(markup)
             original = xml_body(markup)
             for div in original.iter("div"):
                 if div.get("class") == "newCopyRightTitleWrapper" and container_role(div) == "heading":

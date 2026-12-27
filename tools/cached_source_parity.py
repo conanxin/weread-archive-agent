@@ -18,6 +18,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
+from tools.xhtml_entities import xml_entities
 from tools.book_assembly import _find_package, _read_validated_sources
 from tools.inline_glyphs import read_map
 from tools.image_refs import is_image, reference, xml_images
@@ -193,7 +194,7 @@ def verify_cached_source(
                 src_name = posixpath.normpath(posixpath.join(
                     posixpath.dirname(src_opf), item["href"]
                 ))
-                src_data = source.read(src_name).decode("utf-8-sig")
+                src_data = xml_entities(source.read(src_name).decode("utf-8-sig"))
                 expected_data, changed = dedupe_with_policy(
                     src_data, catalog_title=row["chapter_title"], policy=heading_policy,
                     glyphs=heading_glyphs(src_data, source, src_name, labels),

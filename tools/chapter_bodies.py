@@ -9,6 +9,7 @@ import re
 import unicodedata
 from urllib.parse import unquote
 
+from tools.xhtml_entities import xml_entities
 from tools.image_refs import is_image, reference, xml_images
 
 
@@ -181,6 +182,7 @@ def merge_bodies(source, *, repairs=None):
     """Return a single input document and redacted evidence for this chapter."""
     if not re.search(r"<\s*/?body\b", source, re.I):
         return source, []
+    source = xml_entities(source, repairs)
     scan = BodyScan(source, collect=True)
     parts = scan.parts
     if not parts:
@@ -378,7 +380,7 @@ def part_evidence(fragment, *, repaired=False):
 def split_written(markup):
     """Return top-level body groups and reject hidden, repeated or reordered markers."""
     import xml.etree.ElementTree as ET
-    root = ET.fromstring(markup)
+    root = ET.fromstring(xml_entities(markup))
     body = root if root.tag == "body" else root.find("{*}body")
     if body is None:
         raise ValueError("BODY_STRUCTURE_INVALID")

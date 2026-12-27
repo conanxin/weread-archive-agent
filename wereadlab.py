@@ -785,6 +785,10 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
         if hasattr(exc, "ordinal"):
             data.update(ordinal=exc.ordinal, note="这一章由较早版本的程序保存，现在的核对方式读不了。"
                         "已有成书不受影响；要重新生成，需要先把这本书重采到新目录。")
+        if str(exc) == "CHAPTER_XML_INVALID":
+            data["note"] = "章节 XML 仍不合法，请先检查对应编号的缓存，不要覆盖原件。"
+            if isinstance(exc.__cause__, ET.ParseError):
+                data["line"], data["column"] = exc.__cause__.position
         return save_report(error_path, data)
 
 

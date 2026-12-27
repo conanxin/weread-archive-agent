@@ -88,3 +88,11 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。markdown_images 中 images 是独立文件数，image_references 是总引用数，repeated_references 是成功解析的复用次数。缓存对照还检查图前去空白字符数，位置变化报告 `IMAGE_ANCHOR_MISMATCH`。此项不能证明屏幕上的几何位置一致。
 
 阅读版会核对编号、题名和副标题三行，保留原始标题节点、锚点和字图。标题里的 s-pic 需要字节哈希命中已确认映射，且原 alt 没有冲突。目录拆字只匹配明确登记的写法。缺少证据时保留生成标题。标题组装、缓存对照、注释核验要使用同一份 `--glyph-map`。旧版标题策略不变。
+
+### XHTML 中的 HTML 命名实体
+
+同一份内容可被 HTML 解析器接受，却因 XML 未定义的命名实体在合并时失败。采集阶段在合并各份正文前处理，旧缓存只在内存中处理。保留原章节、回执和队列哈希，直接对原书目录执行 `python wereadlab.py make-book "BOOK" --json` 即可。不要对整个文件做 HTML 反转义。
+
+- `html_named_entities` 分列涉及章数、采集时和合并时转换次数。同一位置若被外部写入器重新编码，两个阶段可能各计一次。逐章明细见 `book.report.json` 的 `source_bodies.markup_repairs` 与 `source_bodies.entity_repairs`。
+- 例如 `&nbsp;` 转成 `&#160;`，保留不换行语义。保留 XML 预定义实体、数字引用、已经转义的字面量、注释和 CDATA。遇到未知实体不猜字。合并时报 `CHAPTER_XML_INVALID`，按 ordinal、line（从 1 起）、column（从 0 起）检查工作 XHTML。多段缓存预检也可能先报 `CHAPTER_MARKUP_INVALID`。
+- 重新核对章节内容、图像顺序与哈希、注释和锚点。忽略空白的正文核对不能证明不换行空格保真，另用 `python -m unittest discover -s tests -p test_xhtml_entities.py` 验证实际码点。
