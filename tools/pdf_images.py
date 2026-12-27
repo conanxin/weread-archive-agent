@@ -38,7 +38,11 @@ def _draws(pdf, geometry=None):
     """Use drawn occurrences, not all resources (some books share a global dictionary)."""
     import fitz
     cache = {}
+    from tools.pdf_cover import front_digest
+    front = front_digest(pdf)
     for page in pdf:
+        if front and page.number == 0:
+            continue
         info = page.get_image_info(hashes=True)
         if not info:
             continue

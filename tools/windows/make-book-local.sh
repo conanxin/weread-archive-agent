@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # From WSL, keep every book byte on the Windows filesystem.
 set -eu
-if (( $# < 1 || $# > 2 )); then echo "Usage: bash make-book-local.sh BOOK_DIR [OUTPUT_DIR]" >&2; exit 2; fi
+if (( $# < 1 )); then echo "Usage: bash make-book-local.sh BOOK_DIR [OUTPUT_DIR] [--pdf] [--refresh-cover | --no-cover]" >&2; exit 2; fi
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd_book=$(cd "$1" && pwd -P)
 if [[ ! -f "$cd_book/chapters.sqlite" ]]; then echo "Missing chapters.sqlite in book directory" >&2; exit 2; fi
@@ -24,9 +24,17 @@ if [[ ! -x "$py" ]]; then echo 'Set WEREAD_WINDOWS_PYTHON to the WSL path of pyt
 script=$(winpath "$root/wereadlab.py")
 book=$(winpath "$cd_book")
 args=()
-if (( $# > 1 )); then
-    output=$(winpath "$(realpath -m "$2")")
+shift
+if (( $# )) && [[ $1 != --* ]]; then
+    output=$(winpath "$(realpath -m "$1")")
+    shift
     args=(--output-dir "$output")
 fi
+for flag in "$@"; do
+    case "$flag" in
+        --pdf|--refresh-cover|--no-cover) args+=("$flag");;
+        *) echo "Unsupported option: $flag" >&2; exit 2;;
+    esac
+done
 cd "$root"
 exec "$py" -X utf8 "$script" make-book "$book" "${args[@]}" --json

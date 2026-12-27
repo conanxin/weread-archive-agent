@@ -41,21 +41,25 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
         return found
-    if pdf and cover:
-        return {"status": "COVER_PDF_UNSUPPORTED"}
-    if not pdf and not no_cover and not cover:
-        cover = next((folder / name for name in ("cover.jpg", "cover.jpeg", "cover.png")
-                      if (folder / name).is_file()), None)
+    lookup = None
+    if not no_cover and not cover:
+        from tools.reader_cover import refresh, select
+        metadata = json.loads((folder / "catalog.json").read_bytes())["book"]
+        if refresh_cover:
+            lookup = refresh(folder, metadata)
+        cover = select(folder, metadata)
     data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,
                  destination=destination, cover_path=cover,
                  formats={"epub", "md", "txt"} | ({"pdf"} if pdf else set()))
     output = destination or folder / "final" / "reading"
     short = {"status": data["status"], "book_dir": str(folder), "book_title": data.get("book_title")}
+    if lookup:
+        short["cover_lookup"] = lookup
     if "artifacts" not in data:
         return {**short, **{key: data[key] for key in KEYS if key in data}}
     risks = audit_book(folder)
@@ -123,6 +127,10 @@ def summary(data: dict) -> str:
     lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
     lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    if data.get("cover_sha256"):
+        lines.append("已加入封面，正文页码和插图单独核对")
+    if data.get("cover_lookup", {}).get("status") == "COVER_UNAVAILABLE":
+        lines.append("未获取新封面，已按本地可用文件处理")
     segments = data.get("segments", {})
     if segments.get("multi"):
         lines.append(f"多段条目 {segments['multi']} 个，纯图续段 {segments['image_only_continuations']} 个，"

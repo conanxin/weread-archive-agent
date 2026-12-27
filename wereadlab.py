@@ -656,15 +656,17 @@ def catalog_book(args) -> dict:
         )
         catalog_file = destination / "catalog.json"
         save_catalog(snapshot, catalog_file)
+        from tools.reader_cover import refresh
         totals = snapshot["totals"]
         status = "CATALOG_READY" if totals["selected_for_export"] > 0 else "CATALOG_EMPTY"
         data = result(
             status,
+            cover=refresh(destination, snapshot["book"]),
             book_title=snapshot["book"]["title"],
             catalog_file=str(catalog_file),
             upstream_sha=sha,
             **totals,
-            note="仅完成目录快照；还没有获取整本正文、图片或最终 PDF。",
+            note="目录已保存，封面获取结果见 cover。尚未生成正文和 PDF。",
         )
         return save_report(report_file, data)
     except RuntimeError as exc:
@@ -760,7 +762,10 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
                 else:
                     progress("正在转换 PDF，图片多的书需要几分钟…")
                     pdf = target.with_suffix(".pdf")
-                    proc = run([converter, str(target), str(pdf), "--paper-size", "a4"])
+                    from tools.pdf_cover import conversion_source, prepend
+                    digest = data.get("cover_sha256")
+                    with conversion_source(target, digest) as body:
+                        proc = run([converter, str(body), str(pdf), "--paper-size", "a4"])
                     if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
                         artifacts["pdf"] = str(pdf)
                         if reading_edition:
@@ -769,6 +774,8 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
                             status = data["pdf_images"]["status"]
                             if status not in ("PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED"):
                                 failures.append(status)
+                        if digest:
+                            prepend(target, pdf, digest)
                     else:
                         failures.append("PDF_CONVERSION_FAILED")
             if reading_edition:
@@ -842,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--output-dir", type=Path, help="在指定目录直接生成阅读版")
     covers = make.add_mutually_exclusive_group()
     covers.add_argument("--cover", type=Path, help="本机 JPEG 或 PNG 封面")
+    covers.add_argument("--refresh-cover", action="store_true", help="联网更新原书封面缓存")
     covers.add_argument("--no-cover", action="store_true", help="忽略书籍目录的封面")
     make.add_argument("--json", action="store_true")
     book = sub.add_parser("book", help="从已完成章节合并 EPUB；不访问微信读书")
@@ -1073,7 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "make-book":
         from tools.make_book import make_book, summary
         data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
-                         destination=args.output_dir, cover=args.cover, no_cover=args.no_cover,
+                         destination=args.output_dir, cover=args.cover, no_cover=args.no_cover, refresh_cover=args.refresh_cover,
                          progress=lambda line: print(line, file=sys.stderr, flush=True))
         if not args.json:
             print(summary(data))

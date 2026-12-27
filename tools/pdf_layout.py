@@ -7,6 +7,8 @@ import re
 def body_lines(doc):
     """Remove only isolated physical page numbers in a recurring footer band."""
     import fitz
+    from tools.pdf_cover import front_digest
+    offset = int(bool(front_digest(doc)))
     pages, candidates = [], {}
     for i, page in enumerate(doc):
         lines = []
@@ -16,7 +18,7 @@ def body_lines(doc):
         pages.append(lines)
         w, h = page.rect.width, page.rect.height
         hits = [(k, box) for k, (t, box) in enumerate(lines)
-                if t.strip() == str(i + 1) and box[1] >= .935 * h
+                if t.strip() == str(i + 1 - offset) and box[1] >= .935 * h
                 and abs((box[0] + box[2]) / 2 - w / 2) <= .045 * w]
         if len(hits) == 1 and not page.rotation:
             k, box = hits[0]

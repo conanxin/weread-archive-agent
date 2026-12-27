@@ -139,7 +139,7 @@ class Layout(unittest.TestCase):
         from tools.pdf_images import check_conversion
 
         def access(path):
-            text = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True).stdout
+            text = subprocess.run(["icacls", str(path)], capture_output=True, encoding="oem", check=True).stdout
             return sorted(line.strip() for line in text.replace(str(path), "").splitlines()[:-1])
         # A normal folder lets the Users group read; a private temporary one does not.
         subprocess.run(["icacls", str(self.src.parent), "/grant", "*S-1-5-32-545:(OI)(CI)R"],

@@ -90,3 +90,79 @@ class FrontMatter(Base):
             raw = Path(result[kind]).read_bytes()
             self.assertIn(b"one\r\ntwo", raw)
             self.assertNotIn(b"\r\r\n", raw)
+
+    def test_reader_selects_matching_largest_and_survives_downgrade(self):
+        from io import BytesIO
+        from tools.reader_cover import refresh, select
+        book = dict(title="Synthetic", reader_id="a"*24)
+        small = "https://cdn.weread.qq.com/cover/t6_same.jpg"
+        big = small.replace("t6_", "t9_")
+        url = "https://weread.qq.com/web/reader/" + book["reader_id"]
+        data = {url: (f'<title>Synthetic - reader</title><img alt="书籍封面" src="{small}">'
+                      f'<image href="{big}"/><img src="https://invalid.example/cover/t6_same.jpg">'
+                      f'<img src="{big.replace("same", "other")}">').encode()}
+        for link, size in [(small, (80, 120)), (big, (180, 240))]:
+            raw = BytesIO()
+            Image.new("RGB", size, "red").save(raw, "JPEG")
+            data[link] = raw.getvalue()
+
+        def get(link):
+            self.assertIn(link, data)
+            return data[link]
+
+        self.assertEqual(refresh(self.book, book, get)["width"], 180)
+        chosen = select(self.book, book)
+        self.assertEqual(chosen.read_bytes(), data[big])
+        data[big] = b"bad"
+        self.assertEqual(refresh(self.book, book, get)["status"], "COVER_RETAINED")
+        data[url] = data[url].replace(b"Synthetic", b"Wrong")
+        self.assertEqual(refresh(self.book, book, get)["status"], "COVER_UNAVAILABLE")
+        self.assertEqual(select(self.book, book), chosen)
+        self.assertIsNone(select(self.book, dict(book, reader_id="b"*24)))
+        chosen.write_bytes(b"changed")
+        self.assertIsNone(select(self.book, book))
+
+    def test_body_conversion_and_pdf_destinations(self):
+        try:
+            import fitz
+        except ImportError:
+            self.skipTest("PyMuPDF needed")
+        from tools.pdf_cover import conversion_source, prepend, front_digest
+        from tools.pdf_layout import body_pages
+        Image.new("RGB", (90, 120), "green").save(self.book / "cover.png")
+        report = self.render()
+        path = Path(report["files"]["epub"]["path"])
+        digest = report["cover_sha256"]
+        with conversion_source(path, digest) as body, ZipFile(body) as src:
+            self.assertNotIn(b"wr-front", src.read("OEBPS/content.opf"))
+            self.assertFalse(any("wr-front" in n for n in src.namelist()))
+        pdf = path.with_suffix(".pdf")
+        with fitz.open() as doc:
+            for n in range(3):
+                page = doc.new_page()
+                page.insert_text((50, 50), "chapter")
+                page.insert_text((296, 822), str(n+1))
+            doc.set_toc([[1, "test", 2]])
+            doc[0].insert_link(dict(kind=fitz.LINK_GOTO, page=2,
+                                    **{"from": fitz.Rect(40, 30, 90, 60)}))
+            doc.save(pdf)
+        import os
+        import subprocess
+
+        def permissions():
+            return subprocess.check_output(["icacls", str(pdf)])
+
+        if os.name == "nt":
+            before = permissions()
+        prepend(path, pdf, digest)
+        if os.name == "nt":
+            self.assertEqual(before, permissions())
+        with fitz.open(pdf) as doc:
+            self.assertEqual(front_digest(doc), digest)
+            self.assertEqual(doc.get_toc(), [[1, "test", 3]])
+            self.assertEqual(doc[1].get_links()[0]["page"], 3)
+            self.assertEqual([p.get_label() for p in doc], ["Cover", "1", "2", "3"])
+            self.assertEqual(body_pages(doc)[1], [2, 3, 4])
+            doc[0].insert_text((30, 40), "unexpected")
+            with self.assertRaises(ValueError):
+                front_digest(doc)

@@ -121,6 +121,8 @@ bash tools/windows/make-book-local.sh "$book" "/mnt/d/books/书名_作者"
 python wereadlab.py make-book "$book" --output-dir "D:\books\书名_作者" --json
 ```
 
-- EPUB 模式按顺序查找书籍目录的 cover.jpg、cover.jpeg、cover.png，也可传 --cover 指定本机 JPEG 或 PNG，或传 --no-cover 忽略。没有封面时按旧版生成，不上网找图。传 --pdf 时仍沿用原来的无封面正文流程，不能同时指定 --cover。
+- 新书运行 `catalog` 时自动查找微信读书页面的原书封面。核对书名后，仅比较同一封面的公开版本，按解码后的像素面积选择，不放大。查找失败不阻断目录采集，已有较大缓存不降级。
+- `make-book` 默认离线，从当前书籍缓存和 cover.jpg、cover.jpeg、cover.png 中选最大图。旧书可运行 `python wereadlab.py make-book "书名" --refresh-cover --pdf` 联网补取并同时生成两种格式。也可用 `--cover 路径` 指定本机 JPEG 或 PNG，或用 `--no-cover` 跳过封面。这三个选项互斥。WSL 脚本同样接受 `--pdf`、`--refresh-cover`、`--no-cover`。
+- PDF 先排正文，再插入一张等比封面。物理页数增加一页，逻辑页标为 Cover、1、2…，原页脚不变。只显示物理页序的阅读器会把正文第一页显示为第 2 页。格式核对中的 pages、drawings 仅统计正文，两种格式的封面摘要必须一致。
 - 只在第一次写入 EPUB 时写封面、封面页和 OPF 声明。原始图片字节保持不变。封面为阅读顺序第一项，正文编号、图片和注释统计均单独计算。封面图片摘要见 cover_sha256。无效图片或缺少 Pillow 时会报告失败，不覆盖原有 EPUB。
 - --output-dir 指向成品目录本身，使用固定文件名 book.epub、book.report.json 和 book/。每本书使用独立目录。重复运行会更新同名成品。同一本书不要从 Windows 和 WSL 同时构建。

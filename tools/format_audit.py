@@ -379,6 +379,10 @@ def check_pdf(path, chapters, assets, regions=None):
 
     refs = [(c.ordinal, n, key) for c in chapters for n, (key, _) in enumerate(c.images, 1)]
     with fitz.open(path) as doc:
+        from tools.pdf_cover import front_digest
+        front = front_digest(doc)
+        if front:
+            doc.delete_page(0)  # In-memory only. Body coordinates start at page one.
         lines, removed = body_lines(doc)
         page_text = [norm("".join(t for t, _ in page)) for page in lines]
         plain = "".join(page_text)
@@ -413,7 +417,7 @@ def check_pdf(path, chapters, assets, regions=None):
                 numbers = sorted({drawn[j] for j in group})
                 if len(numbers) != 1:
                     issues.setdefault("split_scroll", []).append(dict(ordinal=ordinal, pages=numbers))
-        return issues, dict(pages=len(doc), footer_count=len(removed), drawings=report["pdf_occurrences"],
+        return issues, dict(pages=len(doc), cover_sha256=front, footer_count=len(removed), drawings=report["pdf_occurrences"],
                             position_checked=positions["checked"], position_bounded=positions["bounded"],
                             scroll_groups=len(scrolls), aspect_checked=report["aspect_checked"],
                             plate_width_fractions=widths)
@@ -444,6 +448,13 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
             checks[name] = dict(ok=not issues, issues=issues, regions=regions.results, **metrics)
         except Exception as exc:
             checks[name] = dict(ok=False, error=type(exc).__name__)
+    if epub and pdf and checks["epub"]["ok"] and checks["pdf"]["ok"]:
+        with ZipFile(epub) as src:
+            front = next((sha256(src.read(name)).hexdigest() for name in
+                          ("OEBPS/wr-front.jpg", "OEBPS/wr-front.png") if name in src.namelist()), None)
+        if front != checks["pdf"].get("cover_sha256"):
+            checks["pdf"]["ok"] = False
+            checks["pdf"]["issues"]["cover_mismatch"] = True
     if not checks:
         raise ValueError("NO_FORMAT_SELECTED")
     incomplete = any(stats.get(k) for k in ("missing_receipts", "missing_raw",
