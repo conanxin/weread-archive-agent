@@ -251,6 +251,8 @@ def epub_index(z: zipfile.ZipFile):
     spine = [node.attrib["idref"] for node in package.iter() if node.tag.endswith("itemref")]
     opfdir = posixpath.dirname(opf)
     title = next((n.text for n in package.iter() if n.tag.endswith("}title") and n.text), "Untitled")
+    from tools.epub_cover import separate
+    separate(z, package, manifest, spine)
     return opfdir, manifest, spine, title
 
 
@@ -491,7 +493,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     summary = glyphs.finish(directory, snippets=snippets)
     rendered = ("".join(map(render_part, parts)).strip() for parts in fragments)
     text = re.sub(r"\n{4,}", "\n\n\n", "\n\n".join(rendered)).strip() + "\n"
-    output_md.write_text(text, encoding="utf-8")
+    output_md.write_text(text, encoding="utf-8", newline="")
     produced = {"md": str(output_md), "images": len(asset_names), "unresolved_images": missing, "glyphs": summary}
     produced["image_references"] = reference_count
     produced["repeated_references"] = reference_count - len(missing) - len(asset_names)
@@ -501,7 +503,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
         plain = re.sub(r"(?m)^#{1,6} ", "", text)
         plain = re.sub(r"!(\[(?:待核字图|示意图|异体原图|待考字图|族徽|释读|合图字形)"
                        r"(?:·[^\]\n ]+)? \d+\])\([^)]+\)", r"\1", plain)
-        txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", plain), encoding="utf-8")
+        txt.write_text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", plain), encoding="utf-8", newline="")
         produced["txt"] = str(txt)
     return produced
 
@@ -700,11 +702,12 @@ def pdf_not_ready(missing: list[str]) -> dict:
 
 
 def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=None,
-               glyph_preserve=None, max_assets: int = 4000, progress=lambda line: None) -> dict:
+               glyph_preserve=None, max_assets: int = 4000, cover_path=None, destination=None, progress=lambda line: None) -> dict:
     """Assemble one captured book, convert it and check every produced format."""
     output_dir = db.parent / "final"
     if reading_edition:
         output_dir = output_dir / "reading"
+    output_dir = destination or output_dir
     target = output_dir / "book.epub"
     report_path = output_dir / "book.report.json"
     # A failed run must not replace the report of an edition that still exists.
@@ -731,7 +734,7 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
         data = result(**assemble_book(
             db_path=db, catalog_path=db.with_name("catalog.json"),
             output=target, inspector=inspect_epub, max_total_assets=max_assets,
-            reading_edition=reading_edition, glyph_map=mapping,
+            reading_edition=reading_edition, glyph_map=mapping, cover_path=cover_path,
         ))
         if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
             artifacts = {"epub": str(target)}
@@ -836,6 +839,10 @@ def main(argv: list[str] | None = None) -> int:
     make = sub.add_parser("make-book", help="一条命令成书：合并、转换、核对，并给出简短结论")
     make.add_argument("book", help="书名（可以只写一部分），或这本书的目录")
     make.add_argument("--pdf", action="store_true", help="同时生成 PDF，开始前先检查所需组件")
+    make.add_argument("--output-dir", type=Path, help="在指定目录直接生成阅读版")
+    covers = make.add_mutually_exclusive_group()
+    covers.add_argument("--cover", type=Path, help="本机 JPEG 或 PNG 封面")
+    covers.add_argument("--no-cover", action="store_true", help="忽略书籍目录的封面")
     make.add_argument("--json", action="store_true")
     book = sub.add_parser("book", help="从已完成章节合并 EPUB；不访问微信读书")
     book_sub = book.add_subparsers(dest="book_action", required=True)
@@ -1066,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "make-book":
         from tools.make_book import make_book, summary
         data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
+                         destination=args.output_dir, cover=args.cover, no_cover=args.no_cover,
                          progress=lambda line: print(line, file=sys.stderr, flush=True))
         if not args.json:
             print(summary(data))

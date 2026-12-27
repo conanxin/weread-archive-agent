@@ -104,3 +104,23 @@ Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。ma
 在 `book.report.json` 查看 `format_audit.formats.epub.segments`。每行有队列编号、从 1 起的阅读顺序、预期与实际段标记、规范化字符数和图片数。图片按出现位置逐次比较，重复图不会合并计数。差异包括边界、文字、图片数量、内容或顺序、图文位置。首个图片差异从段内第 1 图起算。移除中间段会让后续位置连带错位，先检查第一处。纯图续段只能通过图片核查确认，不能用 TXT 字数推断。
 
 组装时按章节打开图像包，大小和 CRC 只用于筛选候选，舍弃未引用副本前必须核对 SHA-256。JPEG 文件头与类型都匹配时直接存储，不重编码，成书可能略大。Markdown 按摘要首次出现写图。未请求 PDF 时核查不持有整书的原图字节，最终 EPUB 仍独立读取并比较。
+
+### Windows 书库直接成书与首轮封面
+
+队列完成后，如果仓库、源书和目标目录都位于 Windows 本地磁盘，在 WSL 的仓库根目录运行以下命令。参数一是含 chapters.sqlite 的书籍目录，参数二是这本书的专用输出目录，省略时写入原有 final/reading。
+
+```bash
+bash tools/windows/make-book-local.sh "$book" "/mnt/d/books/书名_作者"
+```
+
+它用 wslpath 转换路径，再让 Windows Python 直接在本机完成合并、Markdown、TXT 和格式核查。不会把书籍搬进 WSL，也不会下载或清理章节。需要 WSL 互操作支持。默认寻找当前 Windows 用户安装的带 Pillow 的 Python，或将 WEREAD_WINDOWS_PYTHON 指向已配置好的 python.exe 在 WSL 下的绝对路径。Linux 文件系统里的书继续用原来的 Python 命令。
+
+在 Windows PowerShell 中也可以直接运行：
+
+```powershell
+python wereadlab.py make-book "$book" --output-dir "D:\books\书名_作者" --json
+```
+
+- EPUB 模式按顺序查找书籍目录的 cover.jpg、cover.jpeg、cover.png，也可传 --cover 指定本机 JPEG 或 PNG，或传 --no-cover 忽略。没有封面时按旧版生成，不上网找图。传 --pdf 时仍沿用原来的无封面正文流程，不能同时指定 --cover。
+- 只在第一次写入 EPUB 时写封面、封面页和 OPF 声明。原始图片字节保持不变。封面为阅读顺序第一项，正文编号、图片和注释统计均单独计算。封面图片摘要见 cover_sha256。无效图片或缺少 Pillow 时会报告失败，不覆盖原有 EPUB。
+- --output-dir 指向成品目录本身，使用固定文件名 book.epub、book.report.json 和 book/。每本书使用独立目录。重复运行会更新同名成品。同一本书不要从 Windows 和 WSL 同时构建。

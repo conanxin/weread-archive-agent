@@ -8,6 +8,7 @@ recorded and omitted explicitly rather than leaving broken URLs silently.
 from __future__ import annotations
 
 from contextlib import closing
+from tools import epub_cover
 from datetime import datetime, timezone
 import hashlib
 import html
@@ -76,6 +77,7 @@ def _find_package(z: zipfile.ZipFile) -> tuple[str, dict[str, dict], list[str]]:
         if el.tag.endswith("item") and "id" in el.attrib
     }
     spine = [el.attrib["idref"] for el in package.iter() if el.tag.endswith("itemref")]
+    epub_cover.separate(z, package, manifest, spine)
     return rootfile, manifest, spine
 
 
@@ -280,7 +282,7 @@ def drop_spare_copies(media: list[tuple[str, str, Path, str]], chapters) -> tupl
 
 
 def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,str]],
-                 toc: ReadingTOC | None = None) -> tuple[str,str,str]:
+                 toc: ReadingTOC | None = None, cover=None) -> tuple[str,str,str]:
     title = _xml(cat["book"]["title"])
     author = _xml(cat["book"].get("author", ""))
     private_id = uuid.uuid5(
@@ -332,6 +334,9 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
             f'<item id="asset{seq}" href="{_xml(name.removeprefix("OEBPS/"))}" media-type="{_xml(mime)}"/>'
         )
     spine = "\n".join(f'<itemref idref="ch{x["ordinal"]}"/>' for x in items)
+    extra = epub_cover.metadata(cover, manifest_rows)
+    if cover:
+        spine = f'<itemref idref="{epub_cover.PAGE}"/>' + spine
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     package = (
         '<?xml version="1.0" encoding="utf-8"?>'
@@ -340,7 +345,7 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
         f'<dc:identifier id="bookid">urn:uuid:{private_id}</dc:identifier>'
         f'<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator>'
         f'<dc:language>zh-CN</dc:language><meta property="dcterms:modified">{modified}</meta>'
-        '</metadata><manifest>'+"".join(manifest_rows)+'</manifest><spine toc="ncx">'
+        + extra + '</metadata><manifest>'+"".join(manifest_rows)+'</manifest><spine toc="ncx">'
         + spine + '</spine></package>'
     )
     return package, nav, ncx
@@ -349,7 +354,7 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
 def assemble_book(
     *, db_path: Path, catalog_path: Path, output: Path,
     inspector, max_total_assets: int = 4000, reading_edition: bool = False,
-    glyph_map: Path | None = None,
+    glyph_map: Path | None = None, cover_path=None,
 ) -> dict:
     import sqlite3
     if max_total_assets < 1:
@@ -474,7 +479,8 @@ def assemble_book(
     if toc:
         report["toc"] = toc.summary()
         report["glyph_alt_added"] = label_images(chapter_data, media, labels)
-    package, nav, ncx = _epub_markup(cat, items, media, toc)
+    cover = epub_cover.load_cover(cover_path)
+    package, nav, ncx = _epub_markup(cat, items, media, toc, cover)
     if toc:
         toc.check(nav, ncx)
     container = (
@@ -489,6 +495,10 @@ def assemble_book(
                       compress_type=zipfile.ZIP_STORED)
         dest.writestr("META-INF/container.xml", container)
         dest.writestr("OEBPS/content.opf", package)
+        if cover:
+            ext, raw = cover
+            dest.writestr("OEBPS/wr-front.xhtml", epub_cover.page(ext))
+            dest.writestr("OEBPS/wr-front." + ext, raw, compress_type=zipfile.ZIP_STORED)
         dest.writestr("OEBPS/nav.xhtml", nav)
         dest.writestr("OEBPS/toc.ncx", ncx)
         for ordinal, xhtml, css in chapter_data:
@@ -509,6 +519,11 @@ def assemble_book(
         raise ValueError("ASSEMBLED_EPUB_STRUCTURE_INCOMPLETE")
     if verification["image_references"] != sum(item["image_references"] for item in items):
         raise ValueError("ASSEMBLED_IMAGE_COUNT_MISMATCH")
+    if cover:
+        with zipfile.ZipFile(staged) as book:
+            if book.read("OEBPS/wr-front." + ext) != raw:
+                raise ValueError("COVER_MISMATCH")
+        report["cover_sha256"] = hashlib.sha256(raw).hexdigest()
     report["image_receipts_checked"] = checked_images
     os.replace(staged, output)
     report.update(

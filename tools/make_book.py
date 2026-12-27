@@ -41,14 +41,20 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
         return found
+    if pdf and cover:
+        return {"status": "COVER_PDF_UNSUPPORTED"}
+    if not pdf and not no_cover and not cover:
+        cover = next((folder / name for name in ("cover.jpg", "cover.jpeg", "cover.png")
+                      if (folder / name).is_file()), None)
     data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,
+                 destination=destination, cover_path=cover,
                  formats={"epub", "md", "txt"} | ({"pdf"} if pdf else set()))
-    output = folder / "final" / "reading"
+    output = destination or folder / "final" / "reading"
     short = {"status": data["status"], "book_dir": str(folder), "book_title": data.get("book_title")}
     if "artifacts" not in data:
         return {**short, **{key: data[key] for key in KEYS if key in data}}
@@ -69,6 +75,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, progress=la
         **short,
         "chapters": data["chapter_count"],
         "segments": segments,
+        "cover_sha256": data.get("cover_sha256"),
         "html_named_entities": {"chapters": len(repaired.keys() | cached.keys()),
                                 "capture": sum(repaired.values()), "assembly": sum(cached.values())},
         "files": {kind: {"path": path, "mb": round(Path(path).stat().st_size / 2**20, 1)}
