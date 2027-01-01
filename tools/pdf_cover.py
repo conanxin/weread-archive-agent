@@ -20,6 +20,12 @@ def conversion_source(epub, digest):
                 if name in ("OEBPS/wr-front.xhtml", "OEBPS/wr-front.jpg", "OEBPS/wr-front.png"):
                     continue
                 raw = src.read(name)
+                # The conversion copy omits the cover. Omit its TOC leaf too.
+                if name == "OEBPS/nav.xhtml":
+                    raw = re.sub(rb'<li><a href="wr-front\.xhtml">[^<]*</a></li>', b"", raw)
+                if name == "OEBPS/toc.ncx":
+                    raw = re.sub(rb'<navPoint [^>]*><navLabel><text>[^<]*</text></navLabel>'
+                                 rb'<content src="wr-front\.xhtml"/></navPoint>', b"", raw)
                 if name == "OEBPS/content.opf":
                     raw, count = re.subn(
                         rb'<(?:meta name="(?:cover|wr-front-sha256)"|item id="wr-front-(?:image|page)"'

@@ -112,6 +112,8 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
     return {
         **short,
         "chapters": data["chapter_count"],
+        "toc": data.get("toc", {}),
+        "illustrations": data.get("illustrations", {}),
         "segments": segments,
         "cover_sha256": data.get("cover_sha256"),
         "html_named_entities": {"chapters": len(repaired.keys() | cached.keys()),
@@ -162,6 +164,13 @@ def summary(data: dict) -> str:
     lines = [f"{'已生成' if good else '已生成，但有问题需要处理'}：{title}共 {data['chapters']} 章"]
     lines += [f"  {kind.upper():4} {row['mb']:>7} MB  {row['path']}" for kind, row in data["files"].items()]
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
+    if toc := data.get("toc"):
+        lines.append(f"目录共 {toc['entries']} 项，顶层 {toc['roots']} 项，最深 {toc['depth']} 层")
+    if index := data.get("illustrations"):
+        lines.append(f"正文图片 {index['references']} 处，去重后 {index['distinct']} 张，"
+                     f"含行内字图 {index['glyphs']} 处。图版有图题 {index['captioned']} 处，"
+                     f"未提取图题 {index['uncaptioned']} 处")
+        lines.append(f"图版索引 {index['html']}")
     if data.get("verified_copyright_estimates"):
         lines.append("版权页字数低于目录估算，已通过与本次缓存匹配的在线 EPUB 核验")
     candidates = data.get("cover_lookup", {}).get("candidates", [])

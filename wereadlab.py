@@ -442,7 +442,7 @@ class MarkdownWriter(HTMLParser):
             self.parts.append(data)
 
 
-def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = False,
+def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = False, index_images=False,
                        glyph_map: Path | None = None, glyph_preserve: Path | None = None) -> dict:
     labels = read_map(glyph_map)
     glyphs = GlyphIndex(labels, read_preserve(glyph_preserve, labels))
@@ -456,6 +456,10 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
         opfdir, manifest, spine, book_title = epub_index(z)
+        index = None
+        if index_images:
+            from tools.illustration_index import IllustrationIndex
+            index = IllustrationIndex(z.read("OEBPS/nav.xhtml"))
         def prefix(name):
             with z.open(name) as fp:
                 header = fp.read(24)
@@ -475,6 +479,7 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             document = posixpath.normpath(posixpath.join(opfdir, entry["href"]))
             if document not in names:
                 continue
+            glyph_start = len(glyphs.rows)
             writer = MarkdownWriter(document, names, image_map, ordinal=ordinal,
                                     glyphs=glyphs, read_image=z.read, prefix=prefix, asset_names=asset_names,
                                     save_image=save_image)
@@ -484,6 +489,9 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
             refs = xml_images(markup)
             if refs is not None and refs != writer.references:
                 raise ValueError("MARKDOWN_IMAGE_TRAVERSAL_MISMATCH")
+            if index and not writer.missing_images:
+                images = [image_map[zip_local_ref(document, src)] for src in writer.references]
+                index.add(ordinal, markup, images, glyphs.rows[glyph_start:])
             reference_count += writer.image_index
             fragments.append(writer.parts)
             missing.extend(writer.missing_images)
@@ -498,6 +506,8 @@ def markdown_from_epub(path: Path, directory: Path, *, include_text: bool = Fals
     produced["image_references"] = reference_count
     produced["repeated_references"] = reference_count - len(missing) - len(asset_names)
     produced["non_glyph_references"] = reference_count - summary["total"]
+    if index and not missing:
+        produced["illustrations"] = index.write(directory, book_title, asset_names)
     if include_text:
         txt = directory / "fulltext.txt"
         plain = re.sub(r"(?m)^#{1,6} ", "", text)
@@ -745,8 +755,10 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
                 progress("正在生成 Markdown 和 TXT…")
                 converted = markdown_from_epub(
                     target, target.with_suffix(""), include_text="txt" in formats,
-                    glyph_map=mapping, glyph_preserve=keep,
+                    glyph_map=mapping, glyph_preserve=keep, index_images=reading_edition,
                 )
+                if "illustrations" in converted:
+                    data["illustrations"] = converted["illustrations"]
                 data["glyphs"] = converted["glyphs"]
                 data["markdown_images"] = {k: converted[k] for k in
                                            ("images", "image_references", "non_glyph_references", "repeated_references")}

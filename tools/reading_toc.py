@@ -6,6 +6,8 @@ import re
 import unicodedata
 from urllib.parse import quote
 
+NUMBER = r"第[零〇一二三四五六七八九十百千两0-9]+"
+
 
 def key(value):
     return "".join(unicodedata.normalize("NFC", value).split())
@@ -18,6 +20,7 @@ class Headings(HTMLParser):
         super().__init__()
         self.lines = [0] + [m.end() for m in re.finditer("\n", text)]
         self.rows = []
+        self.classes = {}
         self.ids = set()
         self.duplicates = set()
         self.body = False
@@ -45,6 +48,7 @@ class Headings(HTMLParser):
         if re.fullmatch("h[1-6]", tag):
             line, col = self.getpos()
             self.current = (int(tag[1]), self.lines[line - 1] + col + 3, anchor, [])
+            self.classes[self.current[1]] = set((attrs.get("class") or "").split())
         elif tag == "br" and self.current:
             self.current[3].append(" ")
 
@@ -82,6 +86,23 @@ class ReadingTOC:
         self.generated = 0
         self.fallback = []
         self.depth = 0
+        self.numbered_chapter = False
+        self.volume = False
+        self.has_volume_sections = False
+
+    def include_front(self, first):
+        """Restore the separate front page once, outside the chapter numbering."""
+        if (not self.has_volume_sections or first.get("selected_for_export")
+                or first.get("title") not in ("封面", "扉页")
+                or any(key(label) in ("封面", "扉页") for _, label, _ in self.links)):
+            return
+        pending = self.roots.copy()
+        while pending:
+            node = pending.pop()
+            node.number += 1
+            pending.extend(node.children)
+        self.roots.insert(0, Node(1, 1, "扉页", "wr-front.xhtml"))
+        self.links.insert(0, (1, "扉页", "wr-front.xhtml"))
 
     def _append(self, rank, label, href):
         while self.stack and self.stack[-1].rank >= rank:
@@ -92,14 +113,16 @@ class ReadingTOC:
         self.links.append((len(self.stack), label, href))
         self.depth = max(self.depth, len(self.stack))
 
-    def add(self, ordinal, text, title, *, glyphs=None):
+    def add(self, ordinal, text, title, *, glyphs=None, deduped=False):
         doc = f"text/chapter_{ordinal:04d}.xhtml"
         scanner = Headings(text)
         edits = []
         rows = scanner.rows
         from tools.heading_rules import leading_group_size, leading_split_plate
         count = leading_group_size(text, title, glyphs)
-        if not count and len(rows) >= 2 and rows[0][0] == rows[1][0] == 1 and leading_split_plate(text, title):
+        classes = scanner.classes[rows[0][1]] if rows else set()
+        plate = bool(not count and rows and rows[0][0] == 1 and leading_split_plate(text, title))
+        if plate and key(rows[0][3]) != key(title) and len(rows) >= 2 and rows[1][0] == 1:
             count = 2
         if count and len(rows) >= count and not scanner.duplicates:
             # A standalone title in a border is a chapter, not the previous plate's last entry.
@@ -108,13 +131,40 @@ class ReadingTOC:
         if (not rows or not rows[0][3] or key(rows[0][3]) != key(title)
                 or any(row[2] in scanner.duplicates for row in rows)):
             self._append(1, title, doc)
+            self.volume = self.numbered_chapter = False
             self.fallback.append(ordinal)
             return text
+        # A numbered section in this template looks like a chapter (H1).
+        # Shift its subheadings as well. Front matter can use the same CSS.
+        section = (self.numbered_chapter and rows[0][0] == 1
+                   and {"secondTitle", "titleUnderline"} <= classes
+                   and bool(re.match(NUMBER + "节", key(title))))
+        self.numbered_chapter = section or bool(plate and re.match(NUMBER + "章", key(title)))
+        minor = self.volume and rows[0][0] == 1 and "kindle-cn-heading-2" in classes
+        if rows[0][0] == 1 and not minor:
+            self.volume = "kindle-cn-heading-1" in classes
+        self.has_volume_sections |= minor
+        copyright_label = (key(title) in {"版权页", "版权信息"} and
+                           re.search(r'<body\b[^>]*>\s*<h1>[^<]+</h1>\s*'
+                                     r'<div class="newCopyRightTitleWrapper">\s*'
+                                     r'<h1 class="newCopyRightTitle">', text))
         for i, (rank, offset, anchor, heading) in enumerate(rows):
             if not heading:
                 continue
+            if i == 1 and copyright_label and key(heading) in {"版权页", "版权信息"}:
+                continue
             if i == 1 and rank == rows[0][0] and key(heading) == key(title):
                 # A retained, unproven duplicate must remain in the text.
+                continue
+            if section:
+                rank += 1
+            elif not i and minor:
+                rank = 2
+            elif not i and deduped and rank == 3 and not classes and not self.volume:
+                # No evidence of a parent for this standalone source H3.
+                rank = 1
+            if not i and plate and self.numbered_chapter:
+                self._append(rank, title, doc)  # include the illustration before the title
                 continue
             if not anchor:
                 if anchor is not None:

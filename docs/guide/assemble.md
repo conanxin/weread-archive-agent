@@ -26,6 +26,30 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --format epub --f
 - 生成 `.local/library/<reader-id>/final/book.epub`、`book.pdf`、`book/fulltext.md` 和 `book.report.json`。状态 `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` 仍须人工抽查首章、中间章、末章及图文顺序，**不等于 `FULL_BOOK_CONFIRMED`**。
 - 不会触发公开发布或自动 Drive 上传；后续步骤见[私有云盘交付核验](private-delivery.md)。
 
+## 阅读版目录和图版索引
+
+`make-book` 会在 `book/` 下生成 `图版索引.html` 和带 UTF-8 BOM 的 `图版清单.csv`。打开 HTML 可按篇名、图序、图题、字图编号检索，并在图版和行内字图之间切换。链接指向同目录下的 `images/`，移动时请一起复制。索引和清单只在阅读版生成 Markdown 或 TXT 时写出。
+
+- 图序按正文出现顺序排列，封面单列。同图复用保留每个位置，清单用 SHA-256 标识图像内容。图题只取同一容器内可归属的首个图题段，遇到多图共用且归属不明的图题留空。未提取图题的图版也可按篇名查找。
+- 图题中的字图沿用 `glyphs.json` 的判定。确认的字保留释文，未确认的保留编号和前后文字。字图本身也有独立行。清单中以公式符号开头的文本会加单引号以便用表格软件打开。
+- 仅阅读版处理相邻的纯文本 H3 和两幅章首图之间的单行原题。生成首标题和原题均须与目录相符，保留原题 ID、图片和后续正文。分级时结合章、节编号及样式，分卷样式中的序言仍独立。章首有框图时从第一幅图开始阅读。卷下分组明确、有单列封面且尚无扉页入口时，补一个指向该封面的扉页入口。
+- `--json` 中的 `toc` 报告入口数、顶层数、最大深度和待查序号。`illustrations` 的 `references` 应等于 `plates + glyphs`，`plates` 应等于 `captioned + uncaptioned`。正文段差异另查 `segments.differences`。一项可含多段、一段可有多个跳转点，目录入口数无须等于队列条目数。
+
+用已有缓存复测时指定独立输出目录。保留原交付版，检查新旧两套目录的顺序和目标、首尾与续段、图片位置、图题和字图编号。以下命令只验证本地缓存。
+
+```powershell
+$out = "$book/final/regression"
+python wereadlab.py make-book "$book" --output-dir "$out" --offline-cover --json
+python -m tools.cached_source_parity --book-dir "$book" --compiled "$out/book.epub" --heading-policy reading --output "$out/parity.json"
+python -m tools.note_fidelity --book-dir "$book" --compiled "$out/book.epub" --heading-policy reading --output "$out/notes.json"
+```
+
+两本或更多书都已在各自 `final/regression` 下生成阅读版时，一次复核正文、各格式和图片索引。第二个参数换为另一本书的目录。省略 `--edition` 仍读 `final/reading`。旧版没有图版清单时不加 `--check-index`。
+
+```powershell
+python -m tools.cross_book_regression "$book" ".local/library/SECOND_BOOK_ID" --edition regression --check-index
+```
+
 ## 一条命令成书（make-book）
 
 章节采完后，平时用这一条就够：

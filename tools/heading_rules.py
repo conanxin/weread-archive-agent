@@ -564,13 +564,20 @@ _PLATE = re.compile(_PREFIX + r'(?P<plate><p\b[^>]*>.*?</p>\s*<h1\b[^>]*>[^<]+</
 
 
 def split_plate(nodes, title):
-    """Recognize two title lines interleaved with or framed by two plates."""
-    if len(nodes) < 4 or not title:
+    """Recognize one or two title lines framed by two image-only plates."""
+    if len(nodes) < 3 or not title:
         return False
     parts = nodes[:4]
     tags = [n.tag.rsplit("}", 1)[-1] for n in parts]
     classes = [set(n.get("class", "").split()) for n in parts]
-    if tags == ["p", "h1", "h1", "p"] and classes == [
+    if (tags[:3] == ["p", "h1", "p"] and tags[3:] != ["h1"] and classes[:3] == [
+            {"bleed-pic"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}]):
+        parts = parts[:3]
+        plates, lines = (parts[0], parts[2]), parts[1:2]
+        if any(n.tag.rsplit("}", 1)[-1] != "span" or len(n) or set(n.attrib) - {"id"}
+               for n in lines[0]):
+            return False
+    elif tags == ["p", "h1", "h1", "p"] and classes == [
             {"bleed-pic"}, {"thirdTitle", "center"}, {"firstTitle", "sigil_not_in_toc"}, {"bleed-pic1"}]:
         plates, lines = (parts[0], parts[3]), parts[1:3]
         if any(n.tag.rsplit("}", 1)[-1] != "span" or len(n) or set(n.attrib) - {"id"}
@@ -588,7 +595,7 @@ def split_plate(nodes, title):
             return False
     else:
         return False
-    if any((n.tail or "").strip() for n in parts[:3]):
+    if any((n.tail or "").strip() for n in parts[:-1]):
         return False
     for plate in plates:
         if (not len(plate) or "".join(plate.itertext()).strip()
@@ -793,7 +800,9 @@ def reading_heading(xhtml: str, *, catalog_title: str, glyphs=None) -> tuple[str
         nested = _nested_tag_names(projected)
         if any(tag.lower() not in INLINE_HEADING_TAGS | {"br"} for tag in nested):
             return xhtml, "non_text_heading"
-        if pair["level"] == "2" and _ANCHORED_SECOND.fullmatch(pair["attrs"]):
+        plain_third = (pair["level"] == "3" and not count and not nested
+                       and re.fullmatch(rf"(?:\s+{_ID_ATTR})?\s*", pair["attrs"]))
+        if plain_third or (pair["level"] == "2" and _ANCHORED_SECOND.fullmatch(pair["attrs"])):
             # Never remove a source ID, markup, or an intervening block.
             title = normalize_heading(catalog_title)
             if not title or normalize_heading(pair["generated"]) != title or normalize_heading(projected) != title:

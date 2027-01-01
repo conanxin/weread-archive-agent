@@ -135,6 +135,43 @@ class BookShapes(unittest.TestCase):
 
 
 class LocalBookSuite(unittest.TestCase):
+    def test_edition_must_be_one_directory(self):
+        from tools.cross_book_regression import check_books
+        for name in ("", ".", "..", "../other", "dir/child", "D:\\tmp"):
+            with self.assertRaisesRegex(ValueError, "INVALID_EDITION"):
+                check_books([], edition=name)
+
+    def test_index_detects_reordered_links_and_wrong_bytes(self):
+        from pathlib import Path
+        from hashlib import sha256
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools import cross_book_regression as suite
+        from tools.illustration_index import IllustrationIndex
+        doc = '<html><body><div><img src="a"/><img src="b"/></div></body></html>'
+        with TemporaryDirectory() as tmp, patch.object(suite, "documents", return_value=[("doc", doc)]):
+            base = Path(tmp)
+            output = base / "book"
+            (output / "images").mkdir(parents=True)
+            assets = {}
+            with ZipFile(base / "book.epub", "w") as z:
+                for name in ("a", "b"):
+                    z.writestr(name, name.encode())
+                    assets[sha256(name.encode()).digest()] = "images/" + name
+                    (output / "images" / name).write_bytes(name.encode())
+            index = IllustrationIndex("<nav/>")
+            index.add(1, doc, list(assets.values()), [])
+            html = Path(index.write(output, "", assets)["html"])
+            self.assertEqual(suite.check_index(base)["references"], 2)
+            original = html.read_text(encoding="utf-8")
+            html.write_text(original.replace("images/a", "images/b"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "INDEX_LINK_MISMATCH"):
+                suite.check_index(base)
+            html.write_text(original, encoding="utf-8")
+            (output / "images/a").write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "INDEX_ASSET_MISMATCH"):
+                suite.check_index(base)
+
     def test_distinct_books_required_and_failures_do_not_stop_the_batch(self):
         from pathlib import Path
         import json
@@ -151,6 +188,8 @@ class LocalBookSuite(unittest.TestCase):
                 directory.mkdir()
                 (directory/"catalog.json").write_text(json.dumps({"book": {"reader_id": directory.name}}))
             self.assertTrue(suite.check_books([a, b])["passed"])
+            self.assertTrue(suite.check_books([a, b], edition="trial")["passed"])
+            self.assertEqual(suite.verify_cached_source.call_args.args[1], b / "final/trial/book.epub")
             self.assertFalse(suite.check_books([a, a])["passed"])
             result = suite.check_books([a, a/"missing", b])
             self.assertFalse(result["passed"])

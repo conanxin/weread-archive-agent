@@ -463,7 +463,8 @@ def assemble_book(
                 report["headings"][reason].append(item["ordinal"])
             else:
                 report["headings"]["kept"].append({"ordinal": item["ordinal"], "reason": reason})
-            text = toc.add(item["ordinal"], text, item["chapter_title"], glyphs=glyphs)
+            text = toc.add(item["ordinal"], text, item["chapter_title"], glyphs=glyphs,
+                           deduped=reason in ("exact", "annotated"))
             with zipfile.ZipFile(item["file"]) as z:
                 paths = {new: old for old, new, _, _ in assets}
                 def header(src):
@@ -481,10 +482,12 @@ def assemble_book(
     media, report["duplicate_images_omitted"] = drop_spare_copies(media, chapter_data)
     if len(media) > max_total_assets:
         raise ValueError("ASSET_LIMIT_EXCEEDED")
+    cover = epub_cover.load_cover(cover_path)
     if toc:
+        if cover:
+            toc.include_front(cat["chapters"][0])
         report["toc"] = toc.summary()
         report["glyph_alt_added"] = label_images(chapter_data, media, labels)
-    cover = epub_cover.load_cover(cover_path)
     package, nav, ncx = _epub_markup(cat, items, media, toc, cover)
     if toc:
         toc.check(nav, ncx)
