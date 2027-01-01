@@ -26,13 +26,33 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --format epub --f
 - 生成 `.local/library/<reader-id>/final/book.epub`、`book.pdf`、`book/fulltext.md` 和 `book.report.json`。状态 `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` 仍须人工抽查首章、中间章、末章及图文顺序，**不等于 `FULL_BOOK_CONFIRMED`**。
 - 不会触发公开发布或自动 Drive 上传；后续步骤见[私有云盘交付核验](private-delivery.md)。
 
+## 保留已有目录与篇首插图
+
+已有分卷、高清图版或手工补页时，先检查现有 EPUB。只有标题前第一段是纯图 `p.bleed-pic`，且本文件第一个目录入口指向紧随其后的唯一 H1 或 H2 锚点，才把该入口移到文件开头。单行、分行和前后夹图的标题都适用。原标题 ID 与篇内小节链接保持原样。
+
+```powershell
+$original = "./custom.epub"
+python wereadlab.py repair-openings "$original" --json
+python wereadlab.py repair-openings "$original" --output "./custom-fixed.epub" --json
+```
+
+- 默认只读。`opening_links` 是从 1 开始的目录入口序号，与冻结队列序号可能不同。没有要修的链接时返回 `written=false`。指定输出时只新建文件，已有路径不会被替换。
+- 适用于本工具已有的 UTF-8 双目录 EPUB。主目录 `nav.xhtml` 与 `toc.ncx` 必须在各层标题、顺序、文件和锚点上相符。新文件只改两份目录中的目标片段，保留额外导航、正文、图版与样式。写后重新检查目录并校验 ZIP。无法确认的格式请保留原版，检查 `OPENINGS_REVIEW`。
+- 阅读版组装会对照输出目录已有的 `book.epub`。另存到新目录时，使用下列命令指定需要保护的外部专版。目录总数相同也要逐项检查，包含同名小节的父子关系和锚点。
+
+```powershell
+python wereadlab.py make-book "$book" --offline-cover --toc-reference "$original" --output-dir "$book/final/compare" --json
+```
+
+目录结构、标题或目标不符时返回 `EXISTING_TOC_PROTECTED`，在写入候选 EPUB 前停止。参考文件不存在会返回 `TOC_REFERENCE_MISSING`。只有证据明确的首图链接修正可以改变原锚点。该检查不把专版的增补页移植到通用阅读版。若要单独比较通用目录，请选择空的输出目录，省略参考文件。不能用重建替代原书缺图核对。
+
 ## 阅读版目录和图版索引
 
 `make-book` 会在 `book/` 下生成 `图版索引.html` 和带 UTF-8 BOM 的 `图版清单.csv`。打开 HTML 可按篇名、图序、图题、字图编号检索，并在图版和行内字图之间切换。链接指向同目录下的 `images/`，移动时请一起复制。索引和清单只在阅读版生成 Markdown 或 TXT 时写出。
 
 - 图序按正文出现顺序排列，封面单列。同图复用保留每个位置，清单用 SHA-256 标识图像内容。图题只取同一容器内可归属的首个图题段，遇到多图共用且归属不明的图题留空。未提取图题的图版也可按篇名查找。
 - 图题中的字图沿用 `glyphs.json` 的判定。确认的字保留释文，未确认的保留编号和前后文字。字图本身也有独立行。清单中以公式符号开头的文本会加单引号以便用表格软件打开。
-- 仅阅读版处理相邻的纯文本 H3 和两幅章首图之间的单行原题。生成首标题和原题均须与目录相符，保留原题 ID、图片和后续正文。分级时结合章、节编号及样式，分卷样式中的序言仍独立。章首有框图时从第一幅图开始阅读。卷下分组明确、有单列封面且尚无扉页入口时，补一个指向该封面的扉页入口。
+- 仅阅读版处理相邻的纯文本 H3 和两幅章首图之间可核实的单行或分行原题。生成首标题和原题均须与目录相符，保留原题 ID、图片和后续正文。分级时结合章、节编号及样式，分卷样式中的序言仍独立。章首有框图时从第一幅图开始阅读。卷下分组明确、有单列封面且尚无扉页入口时，补一个指向该封面的扉页入口。
 - `--json` 中的 `toc` 报告入口数、顶层数、最大深度和待查序号。`illustrations` 的 `references` 应等于 `plates + glyphs`，`plates` 应等于 `captioned + uncaptioned`。正文段差异另查 `segments.differences`。一项可含多段、一段可有多个跳转点，目录入口数无须等于队列条目数。
 
 用已有缓存复测时指定独立输出目录。保留原交付版，检查新旧两套目录的顺序和目标、首尾与续段、图片位置、图题和字图编号。以下命令只验证本地缓存。
@@ -79,6 +99,12 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 ```
 
 默认组装保留原始标题。`--reading-edition` 单独写入 final/reading，重复运行会更新该候选目录。可加 `--format` pdf 调用 Calibre。阅读版使用冻结目录和已校验章节。只移除章首无属性且与目录和原书标题三方一致的工具 H1。中间仅允许已识别的纯图扉页结构。支持带 id 的普通 H2 或 secondTitle-1 标题，保留来源锚点和同名小节。比较时可忽略来源标题内明确标记的注释，输出仍保留来源标题、注释、图页和原排版标签。book.report.json 中的 headings 分列普通匹配、带注匹配和保留原因。历史版本的标题审查仍需原版 fullbook_QA_report.json，缺件会返回结构化错误和退出码 2。
+
+## 行内字图与普通图版
+
+- 段落内的 `normal-img-h1` 字图若长边在 161–256 像素之间，宽高比在 0.52–1.6 之间，只有图片字节的 SHA-256 精确命中本书 `glyph-map.json` 的已确认汉字时才使用扩展尺寸规则。检查 `glyphs.json` 的 `detected_by.mapped-inline`。同图多次出现逐次核对。
+- 当图片单独成段或位于图版容器时，这条扩展规则不生效。无法唯一判定的字图保留编号和图像。合体图不能套用单字映射。EPUB 及图版索引保留图片，另核对 Markdown 和 TXT 中的文字位置。
+- `FORMAT_AUDIT_PASS` 仅说明本次缓存和各格式符合核对规则。仍须查看 `missing_source_images`、`glyphs.pending`、旧版分组及纯图续段。
 
 ## 目录和多份正文
 

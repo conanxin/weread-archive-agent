@@ -402,8 +402,12 @@ class MarkdownWriter(HTMLParser):
             local = self.image_map[original]
             header = self.prefix(original) if self.prefix and not self._plate() else b""
             explicit = inline_candidate(a, header=header, plate=self._plate())
+            mapped = False
+            if (self.glyphs is not None and self.glyphs.mapping and self.in_paragraph
+                    and not self._plate() and "normal-img-h1" in a.get("class", "").lower().split()):
+                mapped = bool(self.glyphs.mapping.get(sha256(self.read_image(original)).hexdigest()))
             if self.glyphs is not None and inline_candidate(
-                    a, inside_text=self.in_paragraph, header=header, plate=self._plate()):
+                    a, inside_text=self.in_paragraph, header=header, plate=self._plate(), mapped=mapped):
                 if explicit or self.has_text:
                     self._confirm_inline()
                     self.parts.append(self.glyphs.record(self.ordinal, self.image_index, a,
@@ -714,7 +718,8 @@ def pdf_not_ready(missing: list[str]) -> dict:
 
 
 def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=None,
-               glyph_preserve=None, max_assets: int = 4000, cover_path=None, destination=None, progress=lambda line: None) -> dict:
+               glyph_preserve=None, max_assets: int = 4000, cover_path=None, destination=None,
+               toc_reference=None, progress=lambda line: None) -> dict:
     """Assemble one captured book, convert it and check every produced format."""
     output_dir = db.parent / "final"
     if reading_edition:
@@ -746,7 +751,7 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
         data = result(**assemble_book(
             db_path=db, catalog_path=db.with_name("catalog.json"),
             output=target, inspector=inspect_epub, max_total_assets=max_assets,
-            reading_edition=reading_edition, glyph_map=mapping, cover_path=cover_path,
+            reading_edition=reading_edition, glyph_map=mapping, cover_path=cover_path, toc_reference=toc_reference,
         ))
         if data["status"] == "BOOK_EPUB_READY_COMPLETENESS_UNVERIFIED":
             artifacts = {"epub": str(target)}
@@ -813,6 +818,9 @@ def build_book(db: Path, *, formats: set[str], reading_edition: bool, glyph_map=
         if hasattr(exc, "ordinal"):
             data.update(ordinal=exc.ordinal, note="这一章由较早版本的程序保存，现在的核对方式读不了。"
                         "已有成书不受影响；要重新生成，需要先把这本书重采到新目录。")
+        if str(exc) == "EXISTING_TOC_PROTECTED":
+            data["note"] = ("已有目录与新目录不一致或无法核实，原文件未改动。"
+                            "请用 make-book --output-dir 另存，或用 repair-openings 只修篇首链接。")
         if str(exc) == "CHAPTER_XML_INVALID":
             data["note"] = "章节 XML 仍不合法，请先检查对应编号的缓存，不要覆盖原件。"
             if isinstance(exc.__cause__, ET.ParseError):
@@ -855,9 +863,14 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
     qrun.add_argument("--json", action="store_true")
+    repair = sub.add_parser("repair-openings", help="保留原有目录与图版，只修篇首链接。默认只检查")
+    repair.add_argument("source", type=Path)
+    repair.add_argument("--output", type=Path, help="新 EPUB 路径，无需修改时不写入")
+    repair.add_argument("--json", action="store_true")
     make = sub.add_parser("make-book", help="一条命令成书：合并、转换、核对，并给出简短结论")
     make.add_argument("book", help="书名（可以只写一部分），或这本书的目录")
     make.add_argument("--pdf", action="store_true", help="同时生成 PDF，开始前先检查所需组件")
+    make.add_argument("--toc-reference", type=Path, help="按指定 EPUB 核对原有目录，层级或目标不符时停止")
     make.add_argument("--output-dir", type=Path, help="在指定目录直接生成阅读版")
     make.add_argument("--cover-mode", choices=("auto", "fast", "deep"), default="auto",
                       help="封面检索：自动分层、仅快速检索、强制深度比选")
@@ -1096,10 +1109,17 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "repair-openings":
+        from tools.protected_toc import repair_openings
+        try:
+            data = result("OPENINGS_CHECKED", **repair_openings(args.source, args.output))
+        except (ValueError, OSError, zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+            data = result("OPENINGS_REVIEW", error_code=(
+                str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else type(exc).__name__))
     elif args.command == "make-book":
         from tools.make_book import make_book, summary
         data = make_book(args.book, library=LIBRARY, build=build_book, pdf=args.pdf,
-                         destination=args.output_dir, cover=args.cover, no_cover=args.no_cover, refresh_cover=args.refresh_cover,
+                         toc_reference=args.toc_reference, destination=args.output_dir, cover=args.cover, no_cover=args.no_cover, refresh_cover=args.refresh_cover,
                          find_cover=args.find_cover, offline_cover=args.offline_cover, cover_mode=args.cover_mode,
                          progress=lambda line: print(line, file=sys.stderr, flush=True))
         if not args.json:
@@ -1296,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"OPENINGS_CHECKED", "HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

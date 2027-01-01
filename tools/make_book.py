@@ -43,7 +43,7 @@ def find_book(name: str, library: Path) -> dict:
             "note": "有多本符合，请改用其中一个目录" if matches else "书库里没有找到这本书，或还没有建立章节队列"}
 
 
-def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, offline_cover=False, cover_mode="auto", progress=lambda line: None) -> dict:
+def make_book(name: str, *, library: Path, build, pdf: bool = False, destination=None, toc_reference=None, cover=None, no_cover=False, refresh_cover=False, find_cover=False, offline_cover=False, cover_mode="auto", progress=lambda line: None) -> dict:
     found = find_book(name, library)
     folder = found.get("folder")
     if folder is None:
@@ -88,7 +88,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
             else:
                 lookup = dict(status="NO_REFERENCE")
     data = build(folder / "chapters.sqlite", reading_edition=True, progress=progress,
-                 destination=destination, cover_path=cover,
+                 destination=destination, cover_path=cover, toc_reference=toc_reference,
                  formats={"epub", "md", "txt"} | ({"pdf"} if pdf else set()))
     output = destination or folder / "final" / "reading"
     short = {"status": data["status"], "book_dir": str(folder), "book_title": data.get("book_title")}
@@ -115,6 +115,7 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
         **short,
         "chapters": data["chapter_count"],
         "toc": data.get("toc", {}),
+        "toc_reference_verified": data.get("toc_reference_verified", False),
         "navigation_verified": epub.get("navigation", {}).get("verified", False),
         "illustrations": data.get("illustrations", {}),
         "segments": segments,

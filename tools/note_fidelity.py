@@ -18,7 +18,8 @@ import unicodedata
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from tools.book_assembly import _find_package, _read_validated_sources
+from tools.book_assembly import _find_package, _read_validated_sources, _resolve_relative
+from tools.plate_layout import apply_plates
 from tools.heading_rules import POLICY_CHOICES, dedupe_with_policy, heading_glyphs
 
 PASS = "P3J_NOTE_TEXT_ANCHOR_PASS"
@@ -186,11 +187,23 @@ def check_notes(book_dir: Path, compiled_epub: Path, *,
                 if selected.testzip() is not None:
                     flag("SELECTED_SOURCE_CRC_INVALID", n)
                     continue
-                source = _spine_xhtml(selected)
-                glyphs = heading_glyphs(source, selected, _spine_name(selected), labels)
-            source, _ = dedupe_with_policy(
-                source, catalog_title=row["chapter_title"], policy=heading_policy, glyphs=glyphs,
-            )
+                name = _spine_name(selected)
+                source = selected.read(name).decode("utf-8-sig")
+                glyphs = heading_glyphs(source, selected, name, labels)
+                source, _ = dedupe_with_policy(
+                    source, catalog_title=row["chapter_title"], policy=heading_policy, glyphs=glyphs,
+                )
+                if heading_policy == "reading" and "qrbodyPic" in source:
+                    # Reconstruct genuine scroll wrappers from the source panels.
+                    # Never discard arbitrary blocks in the compiled anchor stream.
+                    def header(ref):
+                        member = _resolve_relative(name, ref)
+                        if not member:
+                            raise ValueError("INVALID_PANEL_REFERENCE")
+                        with selected.open(member) as fp:
+                            return fp.read(262144)
+
+                    source, _ = apply_plates(source, row["chapter_title"], header)
             raw_body, src, dst = NoteBody(), NoteBody(), NoteBody()
             raw_body.feed(raw_markup)
             src.feed(source)

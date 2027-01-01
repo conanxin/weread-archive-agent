@@ -65,7 +65,7 @@ def read_preserve(path: Path | None, mapping: dict) -> dict:
     return labels
 
 
-def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
+def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False, mapped=False):
     classes = set((attrs.get("class") or "").lower().split())
     if (classes.intersection({"qqreader-footnote", "footnote", "icon", "emoji", "decoration"})
             or (attrs.get("src") or "").lower().split("?")[0].split("/")[-1] == "note.png"):
@@ -91,6 +91,11 @@ def glyph_reason(attrs, *, inside_text=False, header=b"", plate=False):
     if ("normal-img-h1" in classes and inside_text and size and 12 <= min(size)
             and max(size) <= 160 and .52 <= w / h <= 1.6):
         return "normal-img-h1"
+    # The exact digest must be reviewed. Do not widen automatic detection for
+    # unlabelled icons, isolated images, plates or multi-character inscriptions.
+    if (mapped and inside_text and "normal-img-h1" in classes and size
+            and 160 < max(size) <= 256 and .52 <= w / h <= 1.6):
+        return "mapped-inline"
     if "inline" in classes and inside_text and size and 10 <= min(size) and max(size) <= 128:
         return "inline"
     style = (attrs.get("style") or "").lower()
@@ -127,7 +132,8 @@ class GlyphIndex:
             labels.add(alt)
         row = {"id": len(self.rows) + 1, "ordinal": ordinal, "image_index": position,
                "sha256": key, "image": image, "pixels": size, "possible_compound": compound,
-               "detected_by": glyph_reason(attrs, inside_text=True, header=raw)}
+               "detected_by": glyph_reason(attrs, inside_text=True, header=raw,
+                                           mapped=bool(self.mapping.get(key)))}
         self.rows.append(row)
         return row
 

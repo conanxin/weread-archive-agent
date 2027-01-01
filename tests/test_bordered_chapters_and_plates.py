@@ -23,6 +23,7 @@ from tools.format_audit import audit, observe, xml_body
 from tools.heading_rules import reading_heading
 from tools.inline_glyphs import inline_candidate
 from tools.plate_layout import apply_plates, audit_drawings
+from tools.note_fidelity import check_notes
 from tools.reading_toc import ReadingTOC
 from tools.repair_epub_images import repair_epub_images
 
@@ -226,6 +227,18 @@ class CrossBook(unittest.TestCase):
                 text = archive.read("OEBPS/text/chapter_0001.xhtml").decode()
                 self.assertEqual(text.count('class="wr-scroll"'), 1)
                 self.assertEqual(text.count('data-w="800"'), 3)
+            epub = first / "final/reading/book.epub"
+            proof = check_notes(first, epub, heading_policy="reading")
+            self.assertEqual(proof["issue_count"], 0, proof)
+            other_epub = Path(tmp) / "extra-block.epub"
+            with ZipFile(epub) as src, ZipFile(other_epub, "w") as dst:
+                for name in src.namelist():
+                    raw = src.read(name)
+                    if name.endswith("chapter_0001.xhtml"):
+                        raw = raw.replace(b"</body>", b'<div class="wr-scroll"></div></body>')
+                    dst.writestr(name, raw)
+            failed = check_notes(first, other_epub, heading_policy="reading")
+            self.assertIn("BODY_OR_NOTE_ANCHOR_MISMATCH", failed["issue_codes"])
             (first / "chapters/0001.bodies.json").unlink()
             failed = check_books([first, second])
             self.assertFalse(failed["passed"])

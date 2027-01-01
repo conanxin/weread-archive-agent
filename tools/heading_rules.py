@@ -448,8 +448,13 @@ def _remove_generated_heading(xhtml: str, *, start: int, end: int) -> str:
 
 def dedupe_with_policy(xhtml: str, *, catalog_title: str, policy: str, glyphs=None) -> tuple[str, bool]:
     if policy == "reading":
-        result, _ = reading_heading(xhtml, catalog_title=catalog_title, glyphs=glyphs)
-        return result, result != xhtml
+        # Apply the assembler's lossless XML repairs before parsing plate titles.
+        # A repaired attribute alone must not count as a removed heading.
+        from tools.chapter_bodies import legacy_image_markup
+        from tools.xhtml_entities import xml_entities
+        normalized, _ = legacy_image_markup(xml_entities(xhtml))
+        result, _ = reading_heading(normalized, catalog_title=catalog_title, glyphs=glyphs)
+        return result, result != normalized
     inspected = inspect_heading_pair(xhtml, catalog_title=catalog_title, policy=policy)
     if inspected["status"] != "MATCHED":
         return xhtml, False

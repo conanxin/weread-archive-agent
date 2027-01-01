@@ -57,7 +57,7 @@ class BookShapes(unittest.TestCase):
         self.assertEqual(positions(self.split), [0, 1])
         toc = ReadingTOC()
         self.assertEqual(toc.add(1, clean, "山河"), clean)
-        self.assertEqual(toc.links, [(1, "山河", "text/chapter_0001.xhtml#main")])
+        self.assertEqual(toc.links, [(1, "山河", "text/chapter_0001.xhtml")])
         self.assertFalse(toc.fallback)
 
     def test_never_remove_unproven_title(self):

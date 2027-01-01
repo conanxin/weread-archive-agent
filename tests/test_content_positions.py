@@ -31,7 +31,7 @@ class InterleavedTitle(unittest.TestCase):
             self.assertEqual(clean, "<body>"+content+"</body>")
             toc = ReadingTOC()
             self.assertEqual(toc.add(1, clean, title), clean)
-            self.assertEqual(toc.links, [(1, title, "text/chapter_0001.xhtml#top")])
+            self.assertEqual(toc.links, [(1, title, "text/chapter_0001.xhtml")])
 
     def test_no_fuzzy_or_cross_structure_match(self):
         for original, changed in (("近水", "近海"), ("近水", ""), ("——近水", ""),

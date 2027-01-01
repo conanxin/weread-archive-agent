@@ -22,20 +22,27 @@ def _body(text):
     return root if root.tag.rsplit("}", 1)[-1] == "body" else root.find("{*}body")
 
 
-def _illustrated_opening(text, title):
-    """An image before a single title, followed by a separate continuation."""
-    body = _body(text)
-    if body is None or len(body) < 3 or (body.text or "").strip():
-        return False
-    pic, heading, part = body[:3]
-    return ([n.tag.rsplit("}", 1)[-1] for n in body[:3]] == ["p", "h1", "div"]
-            and pic.get("class") == "bleed-pic" and len(pic) > 0
-            and not "".join(pic.itertext()).strip() and not (pic.tail or "").strip()
+def opening_heading(body):
+    """Return the first heading after an image-only bleed paragraph, if any."""
+    if body is None or len(body) < 2 or (body.text or "").strip():
+        return None
+    pic, heading = body[:2]
+    if (pic.tag.rsplit("}", 1)[-1] == "p" and pic.get("class") == "bleed-pic"
+            and len(pic) and not "".join(pic.itertext()).strip() and not (pic.tail or "").strip()
             and all(e.tag.rsplit("}", 1)[-1] == "img" and not len(e)
                     and e.get("src", "").strip() for e in pic)
+            and heading.tag.rsplit("}", 1)[-1] in ("h1", "h2")):
+        return heading
+    return None
+
+
+def _illustrated_opening(body, title):
+    """An image before a single title, followed by a separate continuation."""
+    heading = opening_heading(body)
+    return (heading is not None and len(body) >= 3 and heading.tag.rsplit("}", 1)[-1] == "h1"
             and heading.get("class") == "firstTitle" and not len(heading)
             and not (heading.tail or "").strip() and key(heading.text or "") == key(title)
-            and part.get("data-wr-body") == "2")
+            and body[2].tag.rsplit("}", 1)[-1] == "div" and body[2].get("data-wr-body") == "2")
 
 
 class Headings(HTMLParser):
@@ -152,8 +159,10 @@ class ReadingTOC:
         count = leading_group_size(text, title, glyphs)
         classes = scanner.classes[rows[0][1]] if rows else set()
         expected, self.next_child = self.next_child, None
-        opening = (classes == {"firstTitle"} and not scanner.duplicates
-                   and _illustrated_opening(text, title))
+        body = _body(text) if "bleed-pic" in text else None
+        # Starting before a picture does not establish parenthood of later sections.
+        parent = not scanner.duplicates and _illustrated_opening(body, title)
+        opening = opening_heading(body) is not None
         child = False
         if (expected == (ordinal, key(title)) and count == 1 and rows and rows[0][0] == 2
                 and classes == {"secondTitle"} and key(rows[0][3]) == key(title)
@@ -179,7 +188,7 @@ class ReadingTOC:
             self.openings.append(ordinal)
         if child:
             self.numbered_children.append(ordinal)
-        if (opening or child) and not any(row[0] == 1 for row in rows[1:]):
+        if (parent or child) and not any(row[0] == 1 for row in rows[1:]):
             self.next_child = (ordinal + 1, str(int(key(title)) + 1) if child else "1")
         # A numbered section in this template looks like a chapter (H1).
         # Shift its subheadings as well. Front matter can use the same CSS.

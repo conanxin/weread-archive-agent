@@ -108,10 +108,12 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
             if assets is not None:
                 ext = Path(target).suffix.lower()
                 assets.setdefault(key, (raw if keep_bytes else None, f"{len(assets):04d}{ext}"))
-                char = labels.get(key)
+                char = labels.get(key) if indexed else None
                 marker = ""
                 if not indexed and glyph_ids is not None and inline_candidate(
-                        attrs, inside_text=paragraph, plate=plate, header=raw):
+                        attrs, inside_text=paragraph, plate=plate, header=raw,
+                        mapped=bool(labels.get(key))):
+                    char = labels.get(key)
                     # Number every occurrence across chapters, including resolved glyphs.
                     index = next(glyph_ids)
                     alt = (attrs.get("alt") or "").strip()

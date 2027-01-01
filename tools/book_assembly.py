@@ -354,7 +354,7 @@ def _epub_markup(cat: dict, items: list[dict], assets: list[tuple[str,str,Path,s
 def assemble_book(
     *, db_path: Path, catalog_path: Path, output: Path,
     inspector, max_total_assets: int = 4000, reading_edition: bool = False,
-    glyph_map: Path | None = None, cover_path=None,
+    glyph_map: Path | None = None, cover_path=None, toc_reference: Path | None = None,
 ) -> dict:
     import sqlite3
     if max_total_assets < 1:
@@ -491,6 +491,13 @@ def assemble_book(
     package, nav, ncx = _epub_markup(cat, items, media, toc, cover)
     if toc:
         toc.check(nav, ncx)
+        from tools.protected_toc import protect_existing
+        if toc_reference is not None:
+            if not toc_reference.is_file():
+                raise ValueError("TOC_REFERENCE_MISSING")
+            protect_existing(toc_reference, toc.links)
+            report["toc_reference_verified"] = True
+        protect_existing(output, toc.links)
     container = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'

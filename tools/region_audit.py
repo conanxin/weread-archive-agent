@@ -79,6 +79,9 @@ class RegionAudit:
             self.results[kind]["issues"].append(dict(ordinal=expected.ordinal, index=n, reason="EXTRA"))
 
     def flat(self, chapters, actual, field, *, page_lengths=None):
+        # No regions to project. check_plain still compares the entire stream.
+        if not any(self.results[k]["expected"] for k in self.results):
+            return
         col = ("text", "md", "txt").index(field)
         want = "".join(getattr(c, field) for c in chapters)
         actual = norm(actual)
