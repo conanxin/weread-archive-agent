@@ -187,6 +187,12 @@ class LocalBookSuite(unittest.TestCase):
             for directory in [a, b]:
                 directory.mkdir()
                 (directory/"catalog.json").write_text(json.dumps({"book": {"reader_id": directory.name}}))
+            self.assertFalse(suite.check_books([a, b])["passed"])
+            report["formats"]["epub"]["navigation"] = {"verified": True}
+            report["formats"]["epub"]["image_only"] = {"expected": 1, "matched": 0}
+            report["source"] = {"image_only_continuations": 1}
+            self.assertFalse(suite.check_books([a, b])["passed"])
+            report["formats"]["epub"]["image_only"]["matched"] = 1
             self.assertTrue(suite.check_books([a, b])["passed"])
             self.assertTrue(suite.check_books([a, b], edition="trial")["passed"])
             self.assertEqual(suite.verify_cached_source.call_args.args[1], b / "final/trial/book.epub")

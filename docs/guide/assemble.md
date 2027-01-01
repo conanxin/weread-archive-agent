@@ -88,6 +88,8 @@ python -m tools.note_fidelity --book-dir "$book" --compiled "$edition/book.epub"
 
 - 阅读版按正文 H1–H6 层级生成 EPUB 导航和 NCX。比如某辑的首篇与辑名共用一个条目，两个标题会分别指向对应位置。保留原有锚点，为缺少 ID 的标题生成不重复的 ID。两棵目录的顺序、层级、标题和目标会交叉核对。
 - 在 `book.report.json` 查看 `toc.entries`、`roots` 和 `depth`。首标题无法匹配目录或目标 ID 有冲突时保留章节入口，检查 `toc.review_ordinals`。同名小节仍可各有入口。目录项数可以多于章节包数。
+- 篇首依次为纯图段 `p.bleed-pic`、与目录同名的 `h1.firstTitle` 和独立的第二段时，目录从文件开头进入，原题的 ID 保留。第二段可以是插图、正文或图文混排。紧跟该篇的单行 `div.textborder` 数字标题须为 `h2.secondTitle`，与目录一致，从 1 连续递增。遇到跳号、其他条目或新篇就停止沿用上篇的编号。独立的带框标题仍可列在顶层。
+- `toc.illustrated_openings` 和 `toc.numbered_children` 分列篇首与编号小节的队列序号。阅读版从来源重新推导目录，再从成品回读 NAV 和 NCX，核对层级、标题、链接、NCX 深度与播放次序，并检查锚点是否唯一且位于预期标题。`make-book --json` 返回 `navigation_verified`。失败时查看 `format_audit.formats.epub.issues.navigation`，即使两套目录同时误挂到同名小节也会要求复核。
 - 队列采集先扫描同一条目里的全部正文容器，再把多份正文按顺序交给 EPUB 写入器。遇到跨文档 ID 冲突，同步改写本段的锚点和内部引用。多份正文会核对文字、注释及原始图片引用顺序，异常时停止该条目，避免用纯文本替代。
 - `chapters/NNNN.bodies.json` 记录各段文字数、注释字数和图片数，多段时还记录核对摘要。`source_bodies.multi_body` 列出多段条目，`unrecorded` 列出缺少证据的旧缓存。旧章节包可能早已缺页，需要用保留的原始响应或重新取得的来源复核对应条目。单靠重新组装无法还原缺失内容。
 
@@ -126,6 +128,10 @@ Markdown 以图片字节的 SHA-256 复用文件，图片位置逐次输出。ma
 `make-book --json` 的 `segments` 列出来源总段数、含多段的条目数、续段字符数、图片引用次数和纯图续段数。`compared` 只统计多段条目的 EPUB 对照行，含未显式包裹的首段。单段章节仍按章检查。以格式核查总状态为准，缺少来源依据或成品不可读时，差异列表为空也不能判为通过。
 
 在 `book.report.json` 查看 `format_audit.formats.epub.segments`。每行有队列编号、从 1 起的阅读顺序、预期与实际段标记、规范化字符数和图片数。图片按出现位置逐次比较，重复图不会合并计数。差异包括边界、文字、图片数量、内容或顺序、图文位置。首个图片差异从段内第 1 图起算。移除中间段会让后续位置连带错位，先检查第一处。纯图续段只能通过图片核查确认，不能用 TXT 字数推断。
+
+用 `segments.image_only` 检查纯图续段。按条目和段号核对分段回执、分章文件与成书，排除首段和注释图标。`expected` 与 `matched` 统计段数，`locations` 中的 `images` 与 `actual` 统计该段的预期和实际用图次数。图片移到分段容器外时，整章图数和图序可能完全不变，仍须按 `issues` 里的 `ordinal` 和 `part` 定位。没有对照行时不能算匹配。旧回执缺少分图计数时，结合已核验的分章文件和无注释的原始图数复核。
+
+跨书回归会同时检查 `navigation.verified` 和 `image_only`，失败的书单独列出。`continuation_characters` 含展开的行内注释。若要单独统计来源正文和注释，请查看 `format_audit.coverage.segments.details` 中的 `characters` 和 `note_characters`。
 
 组装时按章节打开图像包，大小和 CRC 只用于筛选候选，舍弃未引用副本前必须核对 SHA-256。JPEG 文件头与类型都匹配时直接存储，不重编码，成书可能略大。Markdown 按摘要首次出现写图。未请求 PDF 时核查不持有整书的原图字节，最终 EPUB 仍独立读取并比较。
 

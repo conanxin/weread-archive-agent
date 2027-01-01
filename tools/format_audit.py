@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from tools.xhtml_entities import xml_entities
-from tools.segment_audit import compare_segments
+from tools.segment_audit import compare_segments, image_only_evidence
+from tools.reading_toc import ReadingTOC
 from tools.audit_coverage import reconcile
 from tools.region_audit import RegionAudit, raw_note_match
 from tools.book_assembly import _find_package, _read_validated_sources
@@ -157,7 +158,7 @@ def observe(z, name, body, ordinal, *, labels=None, assets=None, indexed=False, 
     return part
 
 
-def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None, *, keep_bytes=True):
+def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None, *, keep_bytes=True, toc=None):
     from wereadlab import inspect_epub
     rows, catalog = _read_validated_sources(directory / "chapters.sqlite",
                                              directory / "catalog.json", inspect_epub)
@@ -203,7 +204,9 @@ def reference_book(directory, cover=None, glyph_map=None, glyph_preserve=None, *
             glyphs = heading_glyphs(markup, archive, name, labels)
             # The policy may remove only the generated first H1. Never reuse
             # writer-produced paragraphs as expected text, even on a match.
-            _, reason = reading_heading(markup, catalog_title=row["chapter_title"], glyphs=glyphs)
+            clean, reason = reading_heading(markup, catalog_title=row["chapter_title"], glyphs=glyphs)
+            if toc is not None:
+                toc.add(i, clean, row["chapter_title"], glyphs=glyphs, deduped=reason in ("exact", "annotated"))
             if reason in ("exact", "annotated"):
                 first = original[0]
                 if (first.tag != "h1" or len(first) or first.attrib or
@@ -289,7 +292,7 @@ def text_differences(chapters, actual, field):
     return {"extra_text": True} if pos != len(actual) else {}
 
 
-def check_epub(path, chapters, regions=None, *, segments=None):
+def check_epub(path, chapters, regions=None, *, segments=None, toc=None, first=None):
     with ZipFile(path) as z:
         if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
             return {"archive": False}
@@ -297,6 +300,15 @@ def check_epub(path, chapters, regions=None, *, segments=None):
         if len(entries) != len(chapters):
             return {"chapter_count": len(entries)}
         issues = {}
+        if toc is not None:
+            if first and "OEBPS/wr-front.xhtml" in z.namelist():
+                toc.include_front(first)
+            try:
+                toc.check_archive(z, entries)
+            except (ValueError, ET.ParseError, KeyError, AttributeError, TypeError) as exc:
+                issues["navigation"] = (str(exc) if str(exc) in {
+                    "READING_TOC_MISMATCH", "READING_TOC_ORDER", "READING_TOC_TARGET"
+                } else "READING_TOC_INVALID")
         for (name, markup), expected in zip(entries, chapters):
             got = observe(z, name, xml_body(markup), expected.ordinal)
             for row in compare_segments(expected, got):
@@ -425,7 +437,10 @@ def check_pdf(path, chapters, assets, regions=None):
 
 def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None,
           glyph_preserve=None, manual_pages=(), sampled_pages=(), require_reader=False):
-    chapters, assets, stats, roles, title = reference_book(directory, cover, glyph_map, glyph_preserve, keep_bytes=pdf is not None)
+    # Separate indexed editions use their own cover and navigation scheme.
+    toc = ReadingTOC() if epub and not cover else None
+    chapters, assets, stats, roles, title = reference_book(
+        directory, cover, glyph_map, glyph_preserve, keep_bytes=pdf is not None, toc=toc)
     chapters[0].book_title = norm(title)
     checks = {}
     for name, path in (("epub", epub), ("md", md), ("txt", txt), ("pdf", pdf)):
@@ -436,7 +451,11 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
         try:
             if name == "epub":
                 metrics["segments"] = []
-                issues = check_epub(path, chapters, regions, segments=metrics["segments"])
+                first = json.loads((directory / "catalog.json").read_bytes())["chapters"][0]
+                issues = check_epub(path, chapters, regions, segments=metrics["segments"], toc=toc, first=first)
+                if toc is not None:
+                    metrics["navigation"] = dict(toc.summary(), verified="navigation" not in issues
+                                                 and not {"archive", "chapter_count"}.intersection(issues))
             elif name == "md":
                 issues = check_markdown(path, chapters, bool(cover), regions)
             elif name == "txt":
@@ -461,6 +480,13 @@ def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyp
                                               "unverified_image_bindings", "unverified_column_bindings"))
     coverage = reconcile(directory, pdf_pages=checks.get("pdf", {}).get("pages", 0),
                          manual_pages=manual_pages, sampled_pages=sampled_pages)
+    if epub:
+        check = checks["epub"]
+        plates = image_only_evidence(coverage["segments"]["details"], check.get("segments", []))
+        check["image_only"] = plates
+        if plates["issues"]:
+            check.setdefault("issues", {})["image_only"] = plates["issues"]
+            check["ok"] = False
     passed = (all(v["ok"] for v in checks.values()) and not incomplete
               and not stats.get("note_anchor_mismatches") and not coverage["segments"]["invalid"]
               and (not require_reader or coverage["reader"]["reconciled"]))

@@ -4,13 +4,38 @@ from html import escape
 from html.parser import HTMLParser
 import re
 import unicodedata
-from urllib.parse import quote
+from urllib.parse import quote, unquote
+import xml.etree.ElementTree as ET
 
 NUMBER = r"第[零〇一二三四五六七八九十百千两0-9]+"
 
 
 def key(value):
     return "".join(unicodedata.normalize("NFC", value).split())
+
+
+def _body(text):
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    return root if root.tag.rsplit("}", 1)[-1] == "body" else root.find("{*}body")
+
+
+def _illustrated_opening(text, title):
+    """An image before a single title, followed by a separate continuation."""
+    body = _body(text)
+    if body is None or len(body) < 3 or (body.text or "").strip():
+        return False
+    pic, heading, part = body[:3]
+    return ([n.tag.rsplit("}", 1)[-1] for n in body[:3]] == ["p", "h1", "div"]
+            and pic.get("class") == "bleed-pic" and len(pic) > 0
+            and not "".join(pic.itertext()).strip() and not (pic.tail or "").strip()
+            and all(e.tag.rsplit("}", 1)[-1] == "img" and not len(e)
+                    and e.get("src", "").strip() for e in pic)
+            and heading.get("class") == "firstTitle" and not len(heading)
+            and not (heading.tail or "").strip() and key(heading.text or "") == key(title)
+            and part.get("data-wr-body") == "2")
 
 
 class Headings(HTMLParser):
@@ -89,6 +114,10 @@ class ReadingTOC:
         self.numbered_chapter = False
         self.volume = False
         self.has_volume_sections = False
+        self.openings = []
+        self.numbered_children = []
+        self.next_child = None
+        self.targets = {}
 
     def include_front(self, first):
         """Restore the separate front page once, outside the chapter numbering."""
@@ -116,17 +145,27 @@ class ReadingTOC:
     def add(self, ordinal, text, title, *, glyphs=None, deduped=False):
         doc = f"text/chapter_{ordinal:04d}.xhtml"
         scanner = Headings(text)
+        positions = {row[1]: i for i, row in enumerate(scanner.rows)}
         edits = []
         rows = scanner.rows
         from tools.heading_rules import leading_group_size, leading_split_plate
         count = leading_group_size(text, title, glyphs)
         classes = scanner.classes[rows[0][1]] if rows else set()
+        expected, self.next_child = self.next_child, None
+        opening = (classes == {"firstTitle"} and not scanner.duplicates
+                   and _illustrated_opening(text, title))
+        child = False
+        if (expected == (ordinal, key(title)) and count == 1 and rows and rows[0][0] == 2
+                and classes == {"secondTitle"} and key(rows[0][3]) == key(title)
+                and not scanner.duplicates):
+            body = _body(text)
+            child = body is not None and len(body) > 0 and body[0].get("class") == "textborder"
         plate = bool(not count and rows and rows[0][0] == 1 and leading_split_plate(text, title))
         if plate and key(rows[0][3]) != key(title) and len(rows) >= 2 and rows[1][0] == 1:
             count = 2
         if count and len(rows) >= count and not scanner.duplicates:
             # A standalone title in a border is a chapter, not the previous plate's last entry.
-            rank = 1 if count == 1 else rows[0][0]
+            rank = 1 if count == 1 and not child else rows[0][0]
             rows = [(rank, *rows[0][1:3], title), *rows[count:]]
         if (not rows or not rows[0][3] or key(rows[0][3]) != key(title)
                 or any(row[2] in scanner.duplicates for row in rows)):
@@ -134,6 +173,14 @@ class ReadingTOC:
             self.volume = self.numbered_chapter = False
             self.fallback.append(ordinal)
             return text
+        # Keep unrelated bordered titles independent. The sequence is scoped
+        # to adjacent chapters and ends on any gap, fallback or new H1.
+        if opening:
+            self.openings.append(ordinal)
+        if child:
+            self.numbered_children.append(ordinal)
+        if (opening or child) and not any(row[0] == 1 for row in rows[1:]):
+            self.next_child = (ordinal + 1, str(int(key(title)) + 1) if child else "1")
         # A numbered section in this template looks like a chapter (H1).
         # Shift its subheadings as well. Front matter can use the same CSS.
         section = (self.numbered_chapter and rows[0][0] == 1
@@ -178,7 +225,12 @@ class ReadingTOC:
                     anchor += "-x"
                 edits.append((offset, f' id="{anchor}"'))
                 self.generated += 1
-            self._append(rank, heading if i else title, doc + "#" + quote(anchor, safe="-._~:"))
+            # Keep the heading ID for inbound links, but include the leading
+            # image when the user opens the chapter from either TOC.
+            href = doc if not i and opening else doc + "#" + quote(anchor, safe="-._~:")
+            if href != doc:
+                self.targets[href] = positions[offset]
+            self._append(rank, heading if i else title, href)
         for pos, tag in reversed(edits):
             text = text[:pos] + tag + text[pos:]
         return text
@@ -201,11 +253,36 @@ class ReadingTOC:
 
     def summary(self):
         return {"entries": len(self.links), "roots": len(self.roots), "depth": self.depth,
+                "illustrated_openings": self.openings, "numbered_children": self.numbered_children,
                 "generated_ids": self.generated, "review_ordinals": sorted(set(self.fallback))}
+
+    def check_archive(self, archive, entries):
+        """Check both saved trees against the source plan, including every destination."""
+        nav = archive.read("OEBPS/nav.xhtml")
+        ncx = archive.read("OEBPS/toc.ncx")
+        self.check(nav, ncx)
+        tree = ET.fromstring(ncx)
+        depth = tree.find('.//{*}meta[@name="dtb:depth"]')
+        order = [p.get("playOrder") for p in tree.iterfind(".//{*}navPoint")]
+        if (depth is None or depth.get("content") != str(self.depth)
+                or order != [str(i+1) for i in range(len(self.links))]):
+            raise ValueError("READING_TOC_ORDER")
+        targets = {}
+        for name, text in entries:
+            scanner = Headings(text)
+            targets[name] = {row[2]: i for i, row in enumerate(scanner.rows)
+                             if row[2] and row[2] not in scanner.duplicates}
+        for _, _, href in self.links:
+            path, _, anchor = href.partition("#")
+            if path == "wr-front.xhtml" and not anchor:
+                archive.getinfo("OEBPS/" + path)
+                continue
+            doc = targets.get("OEBPS/" + path)
+            if doc is None or (anchor and doc.get(unquote(anchor)) != self.targets[href]):
+                raise ValueError("READING_TOC_TARGET")
 
     def check(self, nav, ncx):
         """Re-parse both serialized trees and verify nesting, order and links."""
-        import xml.etree.ElementTree as ET
 
         def walk(parent, item, level=1):
             for row in parent.findall("{*}" + item):

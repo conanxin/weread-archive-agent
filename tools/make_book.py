@@ -103,16 +103,19 @@ def make_book(name: str, *, library: Path, build, pdf: bool = False, destination
     cached = {r["ordinal"]: r["html_named_entities"] for r in source.get("entity_repairs", [])}
     audit = data["format_audit"]
     counts = audit.get("source", {})
-    rows = audit.get("formats", {}).get("epub", {}).get("segments", [])
+    epub = audit.get("formats", {}).get("epub", {})
+    rows = epub.get("segments", [])
     segments = {key: counts.get(key, 0) for key in (
         "parts", "multi", "continuation_characters", "continuation_images", "image_only_continuations")}
     segments["compared"] = len(rows)
     segments["differences"] = [row for row in rows if row["issues"]]
+    segments["image_only"] = epub.get("image_only")
     old_pdf = output / "book.pdf"
     return {
         **short,
         "chapters": data["chapter_count"],
         "toc": data.get("toc", {}),
+        "navigation_verified": epub.get("navigation", {}).get("verified", False),
         "illustrations": data.get("illustrations", {}),
         "segments": segments,
         "cover_sha256": data.get("cover_sha256"),
@@ -166,6 +169,8 @@ def summary(data: dict) -> str:
     lines.append("格式核对：" + ("通过" if data["format_audit"] == "FORMAT_AUDIT_PASS" else "需要复核"))
     if toc := data.get("toc"):
         lines.append(f"目录共 {toc['entries']} 项，顶层 {toc['roots']} 项，最深 {toc['depth']} 层")
+        if not data.get("navigation_verified"):
+            lines.append("目录层级与跳转未通过回读，请查看 EPUB 核查记录")
     if index := data.get("illustrations"):
         lines.append(f"正文图片 {index['references']} 处，去重后 {index['distinct']} 张，"
                      f"含行内字图 {index['glyphs']} 处。图版有图题 {index['captioned']} 处，"
@@ -185,7 +190,12 @@ def summary(data: dict) -> str:
     segments = data.get("segments", {})
     if segments.get("multi"):
         lines.append(f"多段条目 {segments['multi']} 个，纯图续段 {segments['image_only_continuations']} 个，"
-                     f"续段含 {segments['continuation_characters']} 字、{segments['continuation_images']} 处图片")
+                     f"续段含 {segments['continuation_characters']} 个字符（含行内注释）、{segments['continuation_images']} 处图片")
+        plates = segments.get("image_only")
+        if plates and plates["expected"]:
+            lines.append(f"纯图续段核对通过 {plates['matched']}/{plates['expected']} 段")
+            for problem in plates["issues"][:5]:
+                lines.append(f"  第 {problem['ordinal']} 项第 {problem['part']} 段需核对图片与分段位置")
         for row in segments["differences"][:5]:
             image = row.get("first_image_difference")
             where = f"第 {row['ordinal']} 项第 {row['part']} 段"

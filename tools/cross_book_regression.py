@@ -94,6 +94,12 @@ def check_books(books, *, pdf=False, require_reader=False, edition="reading", ch
             }
             row["roles"] = report.get("roles", {})
             row["source"] = report.get("source", {})
+            epub_check = report["formats"]["epub"]
+            row["navigation"] = epub_check.get("navigation", {})
+            row["image_only"] = epub_check.get("image_only", {})
+            plates = row["image_only"]
+            complete = (plates.get("expected") == plates.get("matched")
+                        == row["source"].get("image_only_continuations", 0) and not plates.get("issues"))
             if check_images:
                 row["index_check"] = check_index(base)
             if pdf:
@@ -110,7 +116,8 @@ def check_books(books, *, pdf=False, require_reader=False, edition="reading", ch
                        images=parity["image_reference_pairs_checked"],
                        issues=parity["issue_codes"],
                        formats={k: v["ok"] for k, v in report["formats"].items()},
-                       passed=parity["status"] == PASS and report["status"] == "FORMAT_AUDIT_PASS")
+                       passed=parity["status"] == PASS and report["status"] == "FORMAT_AUDIT_PASS"
+                       and row["navigation"].get("verified") is True and complete)
         except Exception as exc:
             # One damaged or missing fixture must not prevent checking later books.
             row["error"] = type(exc).__name__
