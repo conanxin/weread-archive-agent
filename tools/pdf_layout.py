@@ -5,7 +5,7 @@ import re
 
 
 def body_lines(doc):
-    """Remove only isolated physical page numbers in a recurring footer band."""
+    """Remove only isolated page numbers in a recurring footer band."""
     import fitz
     from tools.pdf_cover import front_digest
     offset = int(bool(front_digest(doc)))
@@ -17,8 +17,12 @@ def body_lines(doc):
                 lines.append(("".join(s["text"] for s in line["spans"]), line["bbox"]))
         pages.append(lines)
         w, h = page.rect.width, page.rect.height
+        # A front matter section can restart the book's decimal page labels.
+        # Retain the isolation, position and three-page recurrence requirements.
+        label = page.get_label()
+        number = label if label.isdecimal() else str(i + 1 - offset)
         hits = [(k, box) for k, (t, box) in enumerate(lines)
-                if t.strip() == str(i + 1 - offset) and box[1] >= .935 * h
+                if t.strip() == number and box[1] >= .935 * h
                 and abs((box[0] + box[2]) / 2 - w / 2) <= .045 * w]
         if len(hits) == 1 and not page.rotation:
             k, box = hits[0]

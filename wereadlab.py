@@ -863,6 +863,14 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
     qrun.add_argument("--json", action="store_true")
+    textfix = sub.add_parser("repair-text", help="原书与 PDF 双重核对，修复旧 EPUB 指定章节文字")
+    textfix.add_argument("source", type=Path)
+    textfix.add_argument("--book-dir", type=Path, required=True, help="原书目录及已完成的章节队列")
+    textfix.add_argument("--pdf", type=Path, required=True, help="已核实的同版分级 PDF")
+    textfix.add_argument("--chapters", required=True, help="按正文文件编号，逗号分隔，最多 6 章")
+    textfix.add_argument("--live", action="store_true", help="允许重新读取指定章节")
+    textfix.add_argument("--output", type=Path, help="新 EPUB 路径，省略则只检查")
+    textfix.add_argument("--json", action="store_true")
     fill = sub.add_parser("backfill-images", help="按已核对的图片清单定点回填，默认仅检查")
     fill.add_argument("source", type=Path)
     fill.add_argument("--plan", required=True, type=Path, help="图序与插入位置清单 JSON")
@@ -1120,6 +1128,30 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "repair-text":
+        from tools.repair_text import repair_live
+        from xml.parsers.expat import ExpatError
+        if not args.live:
+            data = result("LIVE_OPT_IN_REQUIRED")
+        elif not COOKIE.is_file():
+            data = result("LOGIN_REQUIRED")
+        else:
+            try:
+                script = ensure_upstream()
+                data = result("TEXT_REPAIR_CHECKED", **repair_live(
+                    args.source, args.pdf, args.book_dir, args.chapters, args.output,
+                    cookie_file=COOKIE, upstream_script=script, upstream_sha=git_commit(UPSTREAM)))
+            except (ValueError, RuntimeError, OSError, ImportError, zipfile.BadZipFile,
+                    ET.ParseError, ExpatError, KeyError, TypeError, IndexError,
+                    AttributeError, StopIteration) as exc:
+                code = str(exc)
+                if not code.isupper() or not code.replace("_", "").isalpha() or len(code) > 64:
+                    code = type(exc).__name__
+                if code in {"LOGIN_REQUIRED", "MANUAL_VERIFICATION_REQUIRED", "ACCESS_RESTRICTED",
+                            "WEB_UNAVAILABLE", "HEALTH_INTERFACE_CHANGED"}:
+                    data = result(code)
+                else:
+                    data = result("TEXT_REPAIR_REVIEW", error_code=code)
     elif args.command == "backfill-images":
         from tools.backfill_images import backfill_images
         from xml.parsers.expat import ExpatError
@@ -1346,7 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"IMAGE_BACKFILL_CHECKED", "CATALOG_TOC_CHECKED", "OPENINGS_CHECKED", "HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"TEXT_REPAIR_CHECKED", "IMAGE_BACKFILL_CHECKED", "CATALOG_TOC_CHECKED", "OPENINGS_CHECKED", "HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

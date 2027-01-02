@@ -176,6 +176,7 @@ def audit_live(
     upstream_sha: str,
     checks: list[tuple[int, str]],
     provider=None,
+    on_source=None,
 ) -> dict:
     book_dir = book_dir.resolve()
     catalog_file = book_dir / "catalog.json"
@@ -235,6 +236,9 @@ def audit_live(
             client, book_id=book_id, chapter=record,
             sleep_seconds=0.4, content_format=[mode]
         )
+        # An optional consumer can inspect the original in memory. Never put it in the receipt.
+        if on_source is not None:
+            on_source(ordinal, record["title"], source_xhtml)
         data = compare_xhtml(source_xhtml, _chapter_xhtml(target))
         results.append({
             "ordinal": ordinal,

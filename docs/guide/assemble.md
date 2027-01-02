@@ -46,6 +46,26 @@ python wereadlab.py rebuild-toc "$original" --catalog "$book/catalog.json" --ref
 - 层级按整本书连续处理。前一文件末尾的小节可以是下一章的父级。遇到缺级、锚点缺失、重复或次序错误会返回 `CATALOG_TOC_REVIEW`，不会补猜父级。章节顺序、UID、标题、字数或导出选择变化时，请检查 `TOC_CATALOG_DRIFT`。
 - 命令只接受本工具生成、与书号及书脊顺序一致的平铺版，或已经与目标完全一致的版本。遇到 `EXISTING_TOC_PROTECTED` 时保留原来的定制目录。新文件仅修改 `OEBPS/nav.xhtml` 和 `OEBPS/toc.ncx`，读回校验两棵树、跳转目标、最深层级和播放顺序。原文件、缓存、PDF 及其他格式不变。
 
+## 对照原书和 PDF 修复指定章节
+
+当阅读版 EPUB 已补图，但文字仍与新版 PDF 不同，先准备同一本书的阅读版、已核对书签的 PDF 和完整的原始章节队列。指定正文文件编号，例如 `chapter_0003.xhtml` 用 `3`。每次选择 1 到 6 个不同编号。命令会在线读取所选章节。
+
+```powershell
+$source = "$edition/book.epub"
+$pdf = "$edition/book.pdf"
+$fixed = "$edition/book-text.epub"
+python wereadlab.py repair-text "$source" --book-dir "$book" --pdf "$pdf" --chapters 3 --live --json
+python wereadlab.py repair-text "$source" --book-dir "$book" --pdf "$pdf" --chapters 3 --live --output "$fixed" --json
+python wereadlab.py repair-text "$fixed" --book-dir "$book" --pdf "$pdf" --chapters 3 --live --json
+```
+
+第一条只检查。核对 `TEXT_REPAIR_CHECKED`、物理页范围和各类改动数量后再执行第二条。仅在有改动时创建新文件，已有文件不会被覆盖。第三条对副本重跑，应当得到 `changed=0`。遇到 `TEXT_REPAIR_REVIEW` 时按 `error_code` 人工复核。登录或权限异常按原流程停止。
+
+- 先核对书籍 ID、章节 UID 顺序、NAV 与 NCX、书脊和 PDF 书签。按下一章起始页确定范围，保留章内书签。跨页比对优先使用 PDF 的十进制页码标签，只有居中、孤立且连续三页位置和字号稳定的页脚数字才会被排除。
+- 只接受有证据的四类变化。移除与目录及紧邻原题完全相同的无属性生成标题，清理多份正文接缝处已知的 XML 声明残片，补齐末张独立图的图题与图说，或在整章未保留注释时按原书位置恢复内联注释。重复段落、同文异位注释和已有锚点都要保留。
+- 按非空白字符和图片占位定位，核对注释的段落起点、具体位置、内容及次数。原书与 PDF 的章节文字不一致、部分注释已有、落点不明确或还有其他正文差异时停止写入。回读核对目录、ZIP 和目标章节。图片本身的内容需另行核对。
+- 将本次在线章节核对与旧缓存的整书比对分开记录。原始单章可能保留当时的缺图或缺注。保留 `cached_source_parity` 和 `note_fidelity` 的原始结果，单独查看 PDF 注释次数。指定章节通过不能代替全书在线逐章核对、弹窗行为或人工视觉验收。
+
 ## 按图片清单回填旧 EPUB
 
 已有修订版 EPUB，并且已从原书或经过核对的图版确认了缺图和插入位置时，使用 `backfill-images`。命令只在本地读取图片，需要 Pillow。先写一份 JSON 清单，把核实过的 JPEG 或 PNG 原始文件放在清单旁的 `images/` 下。每个文件以自身 SHA-256 小写十六进制值命名，不带扩展名。
