@@ -863,6 +863,11 @@ def main(argv: list[str] | None = None) -> int:
     qrun.add_argument("--sleep", type=float, default=0.4)
     qrun.add_argument("--max-images", type=int, default=500)
     qrun.add_argument("--json", action="store_true")
+    fill = sub.add_parser("backfill-images", help="按已核对的图片清单定点回填，默认仅检查")
+    fill.add_argument("source", type=Path)
+    fill.add_argument("--plan", required=True, type=Path, help="图序与插入位置清单 JSON")
+    fill.add_argument("--output", type=Path, help="新的 EPUB 路径，不覆盖任何文件")
+    fill.add_argument("--json", action="store_true")
     rebuild = sub.add_parser("rebuild-toc", help="按带层级的目录快照修复旧平铺版，默认只检查")
     rebuild.add_argument("source", type=Path)
     rebuild.add_argument("--catalog", required=True, type=Path, help="原书冻结 catalog.json")
@@ -1115,6 +1120,16 @@ def main(argv: list[str] | None = None) -> int:
                     } else type(exc).__name__
                     data = result("SOURCE_AUDIT_BLOCKED", reason_code=code,
                                   action="检查登录状态、上游SHA与已完成章节; 不会将未验证结果标记通过")
+    elif args.command == "backfill-images":
+        from tools.backfill_images import backfill_images
+        from xml.parsers.expat import ExpatError
+        try:
+            data = result("IMAGE_BACKFILL_CHECKED", **backfill_images(
+                args.source, args.plan, args.output))
+        except (ValueError, OSError, zipfile.BadZipFile, ET.ParseError, ExpatError, KeyError,
+                IndexError, AttributeError, TypeError, StopIteration) as exc:
+            data = result("IMAGE_BACKFILL_REVIEW", error_code=(
+                str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else type(exc).__name__))
     elif args.command == "rebuild-toc":
         from tools.rebuild_toc import rebuild_toc
         try:
@@ -1331,7 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
         reports = sorted(LIBRARY.glob("*/*.report.json")) if LIBRARY.exists() else []
         data = result("STATUS", jobs=[json.loads(p.read_text(encoding="utf-8")) for p in reports[-30:]])
     emit(data, as_json=args.json)
-    good = {"CATALOG_TOC_CHECKED", "OPENINGS_CHECKED", "HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
+    good = {"IMAGE_BACKFILL_CHECKED", "CATALOG_TOC_CHECKED", "OPENINGS_CHECKED", "HEALTH_OK", "SPOT_CHECK_NO_LOSS_IN_SAMPLE", "COVERAGE_RECONCILED", "CROSS_OPTICAL_MATCH", "SCREEN_BOOK_ALIGNED", "SCREEN_TEXT_ALIGNED", "READER_MATCH_FOR_CHECKED", "FORMAT_AUDIT_PASS", "PDF_LAYOUT_CHECKED", "PDF_IMAGES_EXACT", "PDF_IMAGES_RESTORED", "PDF_IDENTICAL", "PDF_READING_EQUIVALENT", "READY", "UPSTREAM_READY", "SESSION_SAVED", "FILES_READY_COMPLETENESS_UNVERIFIED",
             "STRUCTURE_PASS_COMPLETENESS_UNVERIFIED", "IMAGES_REPAIRED", "CATALOG_READY",
             "QUEUE_READY", "WORKER_PROGRESS", "WORKER_IDLE",
             "CHAPTERS_FETCHED_PENDING_FULL_QA",

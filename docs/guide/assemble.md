@@ -46,6 +46,46 @@ python wereadlab.py rebuild-toc "$original" --catalog "$book/catalog.json" --ref
 - 层级按整本书连续处理。前一文件末尾的小节可以是下一章的父级。遇到缺级、锚点缺失、重复或次序错误会返回 `CATALOG_TOC_REVIEW`，不会补猜父级。章节顺序、UID、标题、字数或导出选择变化时，请检查 `TOC_CATALOG_DRIFT`。
 - 命令只接受本工具生成、与书号及书脊顺序一致的平铺版，或已经与目标完全一致的版本。遇到 `EXISTING_TOC_PROTECTED` 时保留原来的定制目录。新文件仅修改 `OEBPS/nav.xhtml` 和 `OEBPS/toc.ncx`，读回校验两棵树、跳转目标、最深层级和播放顺序。原文件、缓存、PDF 及其他格式不变。
 
+## 按图片清单回填旧 EPUB
+
+已有修订版 EPUB，并且已从原书或经过核对的图版确认了缺图和插入位置时，使用 `backfill-images`。命令只在本地读取图片，需要 Pillow。先写一份 JSON 清单，把核实过的 JPEG 或 PNG 原始文件放在清单旁的 `images/` 下。每个文件以自身 SHA-256 小写十六进制值命名，不带扩展名。
+
+```powershell
+$original = "./revised.epub"
+$plan = "./corrections/plan.json"
+python wereadlab.py backfill-images "$original" --plan "$plan" --json
+python wereadlab.py backfill-images "$original" --plan "$plan" --output "./illustrated.epub" --json
+```
+
+以下示例中的摘要用占位名表示。假设第一章原来只有图片 B，补入的图片 A 在篇首和章末各出现一次，图片 C 位于段内。可用 `(Get-FileHash -Algorithm SHA256 文件路径).Hash.ToLowerInvariant()` 取得文件摘要。
+
+```json
+{
+  "version": 1,
+  "source_sha256": "待修订EPUB的摘要",
+  "chapters": [
+    {
+      "number": 1,
+      "insert": [
+        {"after_blocks": 0, "sha256": "A"},
+        {"text_offset": 32, "sha256": "C", "alt": "已核实的替代文字"},
+        {"after_blocks": 8, "sha256": "A"}
+      ],
+      "expected_sha256": ["A", "B", "C", "A"]
+    }
+  ]
+}
+```
+
+- `number` 按工具生成的文件编号填写，1 对应 `OEBPS/text/chapter_0001.xhtml`。每章只列一次。所有位置均以插入前的 XHTML 为准。
+- `after_blocks` 表示在 body 的第几个直接子元素后插入独立图片。0 表示第一个元素前，子元素总数表示章尾。同一处连续补多张图，按原书顺序重复填写相同位置。
+- `text_offset` 表示在段落内一个字符之前插入行内图。从 body 起按 Unicode 码点计数，从 0 开始，包含标题，忽略空白、软连字符、零宽空格和 BOM。实体按解码后字符计数。两个位置字段须二选一。仅在有对应原文依据时填写 `alt` 或 `title`。
+- `expected_sha256` 是修复后整章所有图片按出现顺序的摘要，包含既有图片和重复项。先按在线图序、图注、前后文确认位置，尤其留意原书与导出版本多出的章题或注释。仅凭图片总数无法验证落点。
+
+命令逐章检查书脊 XML。若旧章节因图片属性重复而解析失败，先检查原标签。确认是同名同值的重复项后，可在清单顶层另加 `"deduplicate_attributes": [2, 7]`，仅清理列出的章节。属性值冲突、重复 ID、无效章节号或清单中列入无须清理的章节都会停止。清理数与补图数分开报告。
+
+默认只检查，指定 `--output` 后独占新建文件。命令保留正文、标题、锚点、NAV、NCX 和书脊，用原图字节补充资源与 OPF 清单。成功时返回 `IMAGE_BACKFILL_CHECKED`，核实 `written` 为真才表示已写入。相同新图只打包一次，引用按出现次数统计。源文件摘要、图片摘要、完整图序、位置或目录不符时返回 `IMAGE_BACKFILL_REVIEW`。若篇首原链接指向标题并会越过新图，先单独解决入口定位。清单仅适用于指定版本，不能重复套用到已修复的 EPUB。
+
 ## 保留已有目录与篇首插图
 
 已有分卷、高清图版或手工补页时，先检查现有 EPUB。只有标题前第一段是纯图 `p.bleed-pic`，且本文件第一个目录入口指向紧随其后的唯一 H1 或 H2 锚点，才把该入口移到文件开头。单行、分行和前后夹图的标题都适用。原标题 ID 与篇内小节链接保持原样。

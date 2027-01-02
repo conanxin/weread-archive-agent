@@ -147,7 +147,7 @@ def repair_openings(source: Path, output: Path | None = None):
         return result
 
 
-def write_checked_copy(book, output, updates, expected, verify=None):
+def write_checked_copy(book, output, updates, expected, verify=None, *, additions=None):
     """Write exclusively and remove only our incomplete output if readback fails."""
     with output.open("xb") as stream:
         try:
@@ -156,6 +156,10 @@ def write_checked_copy(book, output, updates, expected, verify=None):
                 for entry in book.infolist():
                     name = entry.filename
                     dest.writestr(copy(entry), updates[name] if name in updates else book.read(entry))
+                for name, data in (additions or {}).items():
+                    if name in dest.NameToInfo:
+                        raise ValueError("DUPLICATE_EPUB_MEMBER")
+                    dest.writestr(name, data)
             stream.flush()
             with ZipFile(output) as saved:
                 if read_trees(saved)[0][-1] != expected or saved.testzip():
