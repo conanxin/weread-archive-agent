@@ -142,20 +142,27 @@ def repair_openings(source: Path, output: Path | None = None):
             raise ValueError("OUTPUT_MUST_BE_EPUB")
         updates = {path: _patch(book.read(path), root, attr, {tags[i] for i in changed})
                    for path, root, attr, tags, _ in tables}
-        with output.open("xb") as stream:
-            try:
-                with ZipFile(stream, "w") as dest:
-                    dest.comment = book.comment
-                    for entry in book.infolist():
-                        name = entry.filename
-                        dest.writestr(copy(entry), updates[name] if name in updates else book.read(entry))
-                stream.flush()
-                with ZipFile(output) as saved:
-                    if read_trees(saved)[0][-1] != expected or saved.testzip():
-                        raise ValueError("TOC_REPAIR_FAILED")
-                result.update(written=True, output=str(output))
-            except BaseException:
-                stream.close()
-                output.unlink(missing_ok=True)
-                raise
+        write_checked_copy(book, output, updates, expected)
+        result.update(written=True, output=str(output))
         return result
+
+
+def write_checked_copy(book, output, updates, expected, verify=None):
+    """Write exclusively and remove only our incomplete output if readback fails."""
+    with output.open("xb") as stream:
+        try:
+            with ZipFile(stream, "w") as dest:
+                dest.comment = book.comment
+                for entry in book.infolist():
+                    name = entry.filename
+                    dest.writestr(copy(entry), updates[name] if name in updates else book.read(entry))
+            stream.flush()
+            with ZipFile(output) as saved:
+                if read_trees(saved)[0][-1] != expected or saved.testzip():
+                    raise ValueError("TOC_REPAIR_FAILED")
+                if verify:
+                    verify(saved)
+        except BaseException:
+            stream.close()
+            output.unlink(missing_ok=True)
+            raise

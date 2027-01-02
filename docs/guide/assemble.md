@@ -26,6 +26,26 @@ python wereadlab.py book assemble --db "$book/chapters.sqlite" --format epub --f
 - 生成 `.local/library/<reader-id>/final/book.epub`、`book.pdf`、`book/fulltext.md` 和 `book.report.json`。状态 `BOOK_FILES_READY_COMPLETENESS_UNVERIFIED` 仍须人工抽查首章、中间章、末章及图文顺序，**不等于 `FULL_BOOK_CONFIRMED`**。
 - 不会触发公开发布或自动 Drive 上传；后续步骤见[私有云盘交付核验](private-delivery.md)。
 
+## 按原书重建旧版目录
+
+新获取的 `catalog.json` 会记录原书的章节层级和章内锚点。有这些信息时，`make-book` 与 `book assemble` 按原书顺序生成 NAV 和 NCX，文件中的其他标题仍留在正文。原书没有结构字段的旧快照继续沿用旧逻辑，阅读版可以从标题推断层级。
+
+旧版 EPUB 的目录全在第一层时，可以只换两份目录文件。先把当前原书目录保存到独立目录，避免改动与队列摘要绑定的旧快照。下面的 `$original` 指向本工具生成的平铺版，`$url` 是同一本书的微信读书阅读链接。
+
+```powershell
+$original = "$book/final/book.epub"
+$check = "$book/toc-check"
+python wereadlab.py catalog "$url" --output-dir "$check" --json
+python wereadlab.py rebuild-toc "$original" --catalog "$book/catalog.json" --reference "$check/catalog.json" --json
+python wereadlab.py rebuild-toc "$original" --catalog "$book/catalog.json" --reference "$check/catalog.json" --output "$check/revised.epub" --json
+```
+
+已有含层级的独立快照时可跳过联网步骤。冻结快照本身包含层级时可省略 `--reference`。只需检查修订结果时，把输入改成修订版并去掉 `--output`。目录已经匹配时返回 `changed=false`、`written=false`。
+
+- `CATALOG_TOC_CHECKED` 代表目录核对成功。`chapters` 是章节数，`anchors` 是额外列入目录的章内入口数，`aliases` 是同章首个同名同级的定位数。每个定位都要能在对应文件中唯一找到。章入口落在文件开头，避免越过篇首图。
+- 层级按整本书连续处理。前一文件末尾的小节可以是下一章的父级。遇到缺级、锚点缺失、重复或次序错误会返回 `CATALOG_TOC_REVIEW`，不会补猜父级。章节顺序、UID、标题、字数或导出选择变化时，请检查 `TOC_CATALOG_DRIFT`。
+- 命令只接受本工具生成、与书号及书脊顺序一致的平铺版，或已经与目标完全一致的版本。遇到 `EXISTING_TOC_PROTECTED` 时保留原来的定制目录。新文件仅修改 `OEBPS/nav.xhtml` 和 `OEBPS/toc.ncx`，读回校验两棵树、跳转目标、最深层级和播放顺序。原文件、缓存、PDF 及其他格式不变。
+
 ## 保留已有目录与篇首插图
 
 已有分卷、高清图版或手工补页时，先检查现有 EPUB。只有标题前第一段是纯图 `p.bleed-pic`，且本文件第一个目录入口指向紧随其后的唯一 H1 或 H2 锚点，才把该入口移到文件开头。单行、分行和前后夹图的标题都适用。原标题 ID 与篇内小节链接保持原样。

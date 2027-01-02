@@ -11,10 +11,10 @@ from zipfile import ZipFile
 
 from tools.xhtml_entities import xml_entities
 from tools.segment_audit import compare_segments, image_only_evidence
-from tools.reading_toc import ReadingTOC
+from tools.catalog_toc import navigation
 from tools.audit_coverage import reconcile
 from tools.region_audit import RegionAudit, raw_note_match
-from tools.book_assembly import _find_package, _read_validated_sources
+from tools.book_assembly import _read_validated_sources, spine_documents as documents
 from tools.cached_source_parity import local_member, visible_text as norm
 from tools.chapter_bodies import legacy_image_markup, require_receipt, verify_checkpoint, verify_single_images
 from tools.heading_rules import container_role, heading_glyphs, reading_heading, split_plate
@@ -22,13 +22,6 @@ from tools.image_refs import image_dimensions, is_image, reference
 from tools.plate_layout import audit_drawings, plate_plan, scroll_groups, scroll_indices
 from tools.inline_glyphs import (inline_candidate, is_han, possible_compound, preserve_label,
                                  read_map, read_preserve)
-
-
-def documents(z):
-    opf, manifest, spine = _find_package(z)
-    for ident in spine:
-        name = local_member(opf, manifest[ident]["href"])
-        yield name, z.read(name).decode("utf-8-sig")
 
 
 def xml_body(markup):
@@ -440,7 +433,9 @@ def check_pdf(path, chapters, assets, regions=None):
 def audit(directory, *, epub=None, md=None, txt=None, pdf=None, cover=None, glyph_map=None,
           glyph_preserve=None, manual_pages=(), sampled_pages=(), require_reader=False):
     # Separate indexed editions use their own cover and navigation scheme.
-    toc = ReadingTOC() if epub and not cover else None
+    toc = None
+    if epub and not cover:
+        toc = navigation(json.loads((directory / "catalog.json").read_bytes()))
     chapters, assets, stats, roles, title = reference_book(
         directory, cover, glyph_map, glyph_preserve, keep_bytes=pdf is not None, toc=toc)
     chapters[0].book_title = norm(title)

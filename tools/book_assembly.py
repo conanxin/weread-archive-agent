@@ -26,6 +26,7 @@ import zipfile
 from tools.xhtml_entities import xml_entities
 from tools.chapter_worker import file_sha256, GOOD_EPUB
 from tools.reading_toc import ReadingTOC
+from tools.catalog_toc import CatalogTOC, navigation
 from tools.plate_layout import apply_plates
 from tools.inline_glyphs import label_images, read_map
 from tools.image_refs import IMAGE_TAG
@@ -79,6 +80,14 @@ def _find_package(z: zipfile.ZipFile) -> tuple[str, dict[str, dict], list[str]]:
     spine = [el.attrib["idref"] for el in package.iter() if el.tag.endswith("itemref")]
     epub_cover.separate(z, package, manifest, spine)
     return rootfile, manifest, spine
+
+
+def spine_documents(archive):
+    from tools.cached_source_parity import local_member
+    opf, manifest, spine = _find_package(archive)
+    for ident in spine:
+        name = local_member(opf, manifest[ident]["href"])
+        yield name, archive.read(name).decode("utf-8-sig")
 
 
 def _rewrite_src(tag: str, original_document: str, new_document: str,
@@ -388,7 +397,7 @@ def assemble_book(
         report["plate_layout"] = []
         report["scroll_layout"] = []
         report["headings"] = {"policy": "reading", "exact": [], "annotated": [], "kept": []}
-    toc = ReadingTOC() if reading_edition else None
+    toc = navigation(cat, infer=reading_edition)
     coverage = {"unrecorded": [], "multi_body": [], "image_only_parts": []}
     report["source_bodies"] = coverage
     # Pictures the source no longer offers; the book shows a notice in their place.
@@ -477,6 +486,8 @@ def assemble_book(
                     report["scroll_layout"].append(dict(ordinal=ordinal, images=[j+1 for j in group]))
             if plates:
                 report["plate_layout"].append({"ordinal": ordinal, "images": plates})
+        elif toc:
+            toc.add(ordinal, text, item["chapter_title"])
         chapter_data.append((item["ordinal"], text, css))
         media.extend(assets)
     media, report["duplicate_images_omitted"] = drop_spare_copies(media, chapter_data)
@@ -487,7 +498,8 @@ def assemble_book(
         if cover:
             toc.include_front(cat["chapters"][0])
         report["toc"] = toc.summary()
-        report["glyph_alt_added"] = label_images(chapter_data, media, labels)
+        if reading_edition:
+            report["glyph_alt_added"] = label_images(chapter_data, media, labels)
     package, nav, ncx = _epub_markup(cat, items, media, toc, cover)
     if toc:
         toc.check(nav, ncx)
@@ -529,6 +541,9 @@ def assemble_book(
                     if mime == "image/jpeg" and data.startswith(b"\xff\xd8"):
                         mode = zipfile.ZIP_STORED
                     dest.writestr(new, data, compress_type=mode)
+    if isinstance(toc, CatalogTOC):
+        with zipfile.ZipFile(staged) as saved:
+            toc.check_archive(saved, spine_documents(saved))
     verification = inspector(staged, expected=len(items))
     if verification["status"] != GOOD_EPUB:
         raise ValueError("ASSEMBLED_EPUB_STRUCTURE_INCOMPLETE")

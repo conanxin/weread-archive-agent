@@ -265,8 +265,7 @@ class ReadingTOC:
                 "illustrated_openings": self.openings, "numbered_children": self.numbered_children,
                 "generated_ids": self.generated, "review_ordinals": sorted(set(self.fallback))}
 
-    def check_archive(self, archive, entries):
-        """Check both saved trees against the source plan, including every destination."""
+    def _check_index(self, archive):
         nav = archive.read("OEBPS/nav.xhtml")
         ncx = archive.read("OEBPS/toc.ncx")
         self.check(nav, ncx)
@@ -276,6 +275,10 @@ class ReadingTOC:
         if (depth is None or depth.get("content") != str(self.depth)
                 or order != [str(i+1) for i in range(len(self.links))]):
             raise ValueError("READING_TOC_ORDER")
+
+    def check_archive(self, archive, entries):
+        """Check both saved trees against the source plan, including every destination."""
+        self._check_index(archive)
         targets = {}
         for name, text in entries:
             scanner = Headings(text)

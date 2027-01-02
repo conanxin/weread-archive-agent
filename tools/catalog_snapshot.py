@@ -56,6 +56,14 @@ def build_catalog(
         # Keep the upstream catalog order; chapterIdx is reference-only.
         if chapter.get("chapterIdx") is not None:
             row["provider_chapter_idx"] = chapter["chapterIdx"]
+        # Preserve only structural metadata. The queue still counts chapters only.
+        if "level" in chapter:
+            row["level"] = chapter["level"]
+        if chapter.get("anchors"):
+            row["anchors"] = [
+                {k: ref.get(k) for k in ("title", "anchor", "level")}
+                for ref in chapter["anchors"]
+            ]
         rows.append(row)
     selected = [row for row in rows if row["selected_for_export"]]
     return {
